@@ -7,7 +7,7 @@ ARG NODE_ENV
 FROM node:26.12.1-alpine3.23 as builder
 
 LABEL maintainer="ever@ever.co"
-LABEL org.opencontainers.image.source https://github.com/ever-co/ever-traduora
+LABEL org.opencontainers.image.source https://github.com/ever-co/traduora
 
 ENV IS_DOCKER=true
 
