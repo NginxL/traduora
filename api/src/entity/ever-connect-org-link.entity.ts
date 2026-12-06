@@ -10,8 +10,8 @@ import { epochMsTransformer } from './ever-platform-columns';
  */
 @Entity('ever_connect_org_link')
 export class EverConnectOrgLink {
-  /** The Traduora organization (the `product_tenant_id` Ever Platform knows it by). */
-  @PrimaryColumn({ type: 'varchar', length: 36, name: 'organization_id' })
+  /** The Traduora organization (the `product_tenant_id` Ever Platform knows it by); `uuid` as `organization.id` is. */
+  @PrimaryColumn({ type: 'uuid', name: 'organization_id' })
   organizationId: string;
 
   /** `unlinked`, `linking` (a redemption holds the row), `active`, `suspended` or `orphaned`. */

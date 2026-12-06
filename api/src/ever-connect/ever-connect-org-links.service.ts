@@ -220,10 +220,13 @@ export class EverConnectOrgLinksService {
         }
       }
     }
-    // Only the link that was read: one made again meanwhile stays
-    await this.links.update({ organizationId, tenantLinkId: row.tenantLinkId }, unlinkedOrgLink(Date.now()));
-    await this.audit.record('org_link.remove', actorRef, `organization=${organizationId} link=${row.tenantLinkId} remote=${remote}`);
-    this.logger.log(`ever_connect.org_link outcome=unlinked remote=${remote}`);
+    // Only the link that was read: one made again meanwhile stays. A link another request ended meanwhile was recorded by
+    // that request; this one is recorded too when it removed the link on Ever Platform
+    const { affected } = await this.links.update({ organizationId, tenantLinkId: row.tenantLinkId }, unlinkedOrgLink(Date.now()));
+    if (affected || remote === 'done') {
+      await this.audit.record('org_link.remove', actorRef, `organization=${organizationId} link=${row.tenantLinkId} remote=${remote}`);
+    }
+    this.logger.log(`ever_connect.org_link outcome=${affected ? 'unlinked' : 'ended_meanwhile'} remote=${remote}`);
     return this.view(organizationId);
   }
 
