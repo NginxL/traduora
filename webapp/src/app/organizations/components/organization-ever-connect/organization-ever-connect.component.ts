@@ -34,6 +34,9 @@ const ERRORS: Record<string, string> = {
     'Ever Platform does not connect the organizations of this installation one by one (for example, an installation run by Ever, or ' +
     'one with projects Ever Platform set up). Nothing was connected. Ask the operator of this installation.',
   tenant_refused: 'Ever Platform did not accept this organization for a link, so nothing was connected. Ask the operator of this installation.',
+  link_removed:
+    'Ever Platform removed this link while it was being made, for example in app.ever.co, so nothing is connected. Make a new link ' +
+    'code to connect again.',
   rate_limited: 'Too many attempts. Wait a minute, then try again.',
   platform_unavailable: 'Ever Platform could not be reached, or did not answer. Nothing was stored here; try again later.',
   not_linked: 'This organization is not connected.',

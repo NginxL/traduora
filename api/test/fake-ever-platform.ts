@@ -64,6 +64,8 @@ export class FakeEverPlatform {
   linkCodes: Record<string, { orgId: string; handle: string }> = {
     'EVL-TEST-0000-0001': { orgId: '01JMQCK0RG000000000000000B', handle: 'acme' },
     'EVL-TEST-0000-0002': { orgId: '01JMQCK0RG000000000000000C', handle: 'globex' },
+    // A second code of the first Ever organization
+    'EVL-TEST-0000-0003': { orgId: '01JMQCK0RG000000000000000B', handle: 'acme' },
   };
   /**
    * The tenant links the fake made from link codes, by link id. The installation's own link (`*`, made by the redeem)
@@ -71,7 +73,7 @@ export class FakeEverPlatform {
    */
   tenantLinks: Record<string, PlatformTenantLink & { orgId: string }> = {};
   /**
-   * As an Ever Platform whose catalog still says Traduora is one tenant per installation: a link code links the whole
+   * As an Ever Platform that still links Traduora only as a whole installation: a link code links the whole
    * installation (`*`), the one the redeem made when it is live, else a new one.
    */
   wholeInstallationLinks = false;

@@ -205,7 +205,11 @@ One organization has at most one link. A redemption still unfinished after 2 min
 The link Ever Platform made for the first one is never removed here: Ever Platform keeps one link of the organization,
 and answers that link to a redemption with a code of the same Ever organization. Once the other redemption ended
 without a link, the first one stores it itself; while the other one is still in progress, it is left to it, and the
-first answers `409 link_in_progress` (audit `org_link.refused` with `reason=claim_lost link=left`). A redemption admitted
+first answers `409 link_in_progress` (audit `org_link.refused` with `reason=claim_lost link=left`). That request has
+ended then, so if the other redemption fails afterwards, Ever Platform keeps the link while Traduora shows none: link
+again with a code of the same Ever organization (Ever Platform answers that same link), or remove the link in
+app.ever.co. Once a link is stored, Traduora reads Ever Platform's list of links once: a link Ever Platform removed
+meanwhile ends here at once (`409 link_removed`), and a suspended one shows as such. A redemption admitted
 just as the installation is disconnected answers `409 not_connected` and keeps no link. **Disconnect** on the same panel tells Ever Platform first
 (`DELETE /v1/instances/me/tenant-links/<link>`) and ends the link here only once Ever Platform removed it. When Ever
 Platform cannot be reached, or its answer is lost, the link stays here (`502 platform_unavailable`), although Ever
@@ -219,18 +223,19 @@ The panel acts on these answers: `400 code_invalid` (not a link code), `409` `no
 `connection_pending_approval`, `connection_unusable`, `already_linked`, `link_in_progress`, `linked_elsewhere` (Ever
 Platform has the organization linked to another Ever organization), `link_codes_unavailable`, `org_links_unsupported` or
 `no_destination` (the Ever Platform address of this server cannot be used; the link stays), `installation_linked` or
-`org_links_refused` (see above), `422` `code_invalid` or `product_mismatch` (Ever Platform refused the code) or
+`org_links_refused` (see above), `link_removed`, `422` `code_invalid` or `product_mismatch` (Ever Platform refused the code) or
 `tenant_refused` (Ever Platform refused the organization's id), `429 rate_limited` and
 `502 platform_unavailable` (nothing was stored here). A member of the organization, or anyone outside it, gets 404; a
 request without a signed-in user, or with an API client's token, gets 401. With the switch off every caller gets 404.
 The audit trail records `org_link.create`, `org_link.remove`, `org_link.state` and `org_link.refused`.
 
-**It needs an Ever Platform that links one Traduora organization.** Ever Platform's catalog lists Traduora as one tenant
-per installation, and an Ever Platform that links a redeemed link code to the whole installation (`*`) instead of the
-organization gets no link stored here: Traduora removes a whole-installation link the redemption made (never the one the
-installation was connected with), records `org_link.refused` and answers `409 org_links_unsupported`. When that removal
-fails, the audit row and the log say `link=remove_failed`: remove the link of the whole installation in app.ever.co.
-Keep the switch off until Ever Platform links Traduora organizations one at a time.
+**It needs an Ever Platform that links one Traduora organization.** An Ever Platform that links a redeemed link code to
+the whole installation (`*`) instead of the organization gets no link stored here: Traduora removes a whole-installation
+link the redemption made (never the one the installation was connected with), records `org_link.refused` and answers
+`409 org_links_unsupported`. When that removal fails, the audit row and the log say `link=remove_failed`: remove the link
+of the whole installation in app.ever.co. An answer with the link of another tenant of the installation (a project,
+another organization) is refused the same way and never removed (`reason=other_tenant link=kept`). Keep the switch off
+until Ever Platform links Traduora organizations one at a time.
 
 ## Disconnect
 

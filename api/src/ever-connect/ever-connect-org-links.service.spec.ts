@@ -6,7 +6,7 @@ import { config } from '../config';
 import { EverConnectAudit } from '../entity/ever-connect-audit.entity';
 import { EverConnectConnection } from '../entity/ever-connect-connection.entity';
 import { EverConnectIntegration } from '../entity/ever-connect-integration.entity';
-import { EverConnectOrgLink } from '../entity/ever-connect-org-link.entity';
+import { EverConnectOrgLink, unlinkedOrgLink } from '../entity/ever-connect-org-link.entity';
 import { EverInstance } from '../entity/ever-instance.entity';
 import { Organization } from '../entity/organization.entity';
 import { User } from '../entity/user.entity';
@@ -20,7 +20,7 @@ import { EverConnectOrgLinksEnabledGuard } from './ever-connect-org-links.contro
 import { EverConnectOrgLinksService, linkIdempotencyKey, ORG_LINK_CLAIM_STALE_MS } from './ever-connect-org-links.service';
 import { selfFromAnswer, TenantLinkAnswer } from './ever-connect-platform.client';
 import { EverConnectSchedulerService } from './ever-connect-scheduler.service';
-import { EverConnectService } from './ever-connect.service';
+import { CONNECTION_ID, EverConnectService } from './ever-connect.service';
 import { EverConnectSettings } from './ever-connect.settings';
 
 const SETTINGS: EverConnectSettings = {
@@ -326,6 +326,20 @@ describeOnSqlite('EverConnectOrgLinksService', () => {
       expect(entry.detail).toBe(`organization=${organization.id} reason=whole_installation link=kept`);
     });
 
+    it('never removes the link of another tenant that Ever Platform answered', async () => {
+      const { orgLinks, connect } = await connected();
+      // An answer with the link of a project of this installation, not of the organization
+      await whileRedeeming(connect, async answer => {
+        answer.productTenantId = 'a-project-of-this-installation';
+      });
+      expect(await refusal(orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1'))).toEqual({ status: 409, code: 'org_links_unsupported' });
+      expect(platform.names()).not.toContain('removeTenantLink');
+      expect(Object.keys(platform.tenantLinks)).toHaveLength(1);
+      expect(await row()).toMatchObject({ state: 'unlinked', tenantLinkId: null });
+      const entry = (await dataSource.getRepository(EverConnectAudit).find()).find(audit => audit.action === 'org_link.refused');
+      expect(entry.detail).toBe(`organization=${organization.id} reason=other_tenant link=kept`);
+    });
+
     it('removes a whole-installation link the redemption made', async () => {
       platform.wholeInstallationLinks = true;
       const { orgLinks } = await connected();
@@ -427,8 +441,11 @@ describeOnSqlite('EverConnectOrgLinksService', () => {
         .getRepository(EverConnectOrgLink)
         .update({ organizationId: organization.id, claimToken: 'another-request' }, { state: 'unlinked', claimToken: null, updatedAt: Date.now() });
       expect((await orgLinks.view(organization.id)).link).toBeNull();
-      // A redemption with a code of the same Ever organization gets that link from Ever Platform and stores it
-      expect((await orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1')).link).toMatchObject({ state: 'active', everOrgId: ACME });
+      // A redemption with a fresh code of the same Ever organization gets that link from Ever Platform and stores it
+      expect((await orgLinks.link(organization.id, 'EVL-TEST-0000-0003', 'user:u1')).link).toMatchObject({ state: 'active', everOrgId: ACME });
+      const keys = linkCalls().map(call => call.args[1]);
+      expect(keys).toHaveLength(2);
+      expect(keys[1]).not.toBe(keys[0]);
       expect((await row()).tenantLinkId).toBe(made.id);
       expect(Object.keys(platform.tenantLinks)).toEqual([made.id]);
     });
@@ -481,6 +498,69 @@ describeOnSqlite('EverConnectOrgLinksService', () => {
         .mockImplementationOnce(async () => ({ ...(await read()), status: 'disconnected' }));
       expect(await refusal(orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1'))).toEqual({ status: 409, code: 'not_connected' });
       expect(await row()).toMatchObject({ state: 'unlinked', tenantLinkId: null });
+    });
+
+    it('ends a link Ever Platform removed before it was stored here', async () => {
+      const { orgLinks, connect } = await connected();
+      await whileRedeeming(connect, async answer => {
+        // Removed in app.ever.co at once: its tenant link event is handled while the redemption still holds the row
+        delete platform.tenantLinks[answer.id];
+        const self = await connect.refreshSelf();
+        await orgLinks.sync(self.links, self.registryInstanceId, self.readAt);
+      });
+      expect(await refusal(orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1'))).toEqual({ status: 409, code: 'link_removed' });
+      expect(await row()).toMatchObject({ state: 'unlinked', tenantLinkId: null });
+      expect((await orgLinks.view(organization.id)).link).toBeNull();
+      expect((await auditActions()).filter(action => action.startsWith('org_link.'))).toEqual(['org_link.create', 'org_link.state']);
+    });
+
+    it('shows a link Ever Platform suspended before it was stored here as suspended', async () => {
+      const { orgLinks, connect } = await connected();
+      await whileRedeeming(connect, async answer => {
+        platform.tenantLinks[answer.id].state = 'suspended';
+      });
+      expect((await orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1')).link).toMatchObject({ state: 'suspended', everOrgId: ACME });
+    });
+
+    it('ends the link a stalled redemption stores after an unlink here removed it', async () => {
+      const { orgLinks, connect } = await connected();
+      await whileRedeeming(connect, async answer => {
+        // Stalled past the claim's 2 minutes: another redemption stored the same link, and an admin unlinked it
+        delete platform.tenantLinks[answer.id];
+        await dataSource.getRepository(EverConnectOrgLink).update({ organizationId: organization.id }, unlinkedOrgLink(Date.now()));
+      });
+      expect(await refusal(orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1'))).toEqual({ status: 409, code: 'link_removed' });
+      expect(await row()).toMatchObject({ state: 'unlinked', tenantLinkId: null });
+    });
+
+    it('keeps the link as stored when Ever Platform cannot be asked afterwards', async () => {
+      const { orgLinks, connect } = await connected();
+      const live = await connect.liveClient();
+      const self = live.client.self.bind(live.client);
+      live.client.self = async () => {
+        live.client.self = self;
+        throw new Error('connect ECONNREFUSED');
+      };
+      expect((await orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1')).link).toMatchObject({ state: 'active', everOrgId: ACME });
+    });
+
+    it('never ends the connection that replaced the one a delayed disconnect started with', async () => {
+      const { orgLinks, connect } = await connected();
+      await orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1');
+      const live = await connect.liveClient();
+      const disconnect = live.client.disconnect.bind(live.client);
+      live.client.disconnect = async (...args: Parameters<typeof disconnect>) => {
+        live.client.disconnect = disconnect;
+        await disconnect(...args);
+        // Meanwhile another request disconnected, and the operator connected again (another key), and the organization
+        // is linked under the new connection
+        await dataSource.getRepository(EverConnectConnection).update({ id: CONNECTION_ID }, { kid: 'KID-OF-THE-NEW-CONNECTION' });
+      };
+      await connect.disconnect('user:operator');
+      expect(await connect.read()).toMatchObject({ status: 'active', kid: 'KID-OF-THE-NEW-CONNECTION' });
+      expect(await row()).toMatchObject({ state: 'active', everOrgId: ACME });
+      const entry = (await dataSource.getRepository(EverConnectAudit).find()).find(audit => audit.action === 'instance.disconnect');
+      expect(entry.detail).toBe('remote=done local=superseded');
     });
   });
 

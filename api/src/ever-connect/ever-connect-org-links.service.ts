@@ -194,7 +194,49 @@ export class EverConnectOrgLinksService {
     }
     await this.audit.record('org_link.create', actorRef, `organization=${organizationId} link=${answer.id}`);
     this.logger.log(`ever_connect.org_link outcome=linked state=${state}`);
+    await this.followList(client, connection, organizationId, answer.id, state);
     return this.view(organizationId);
+  }
+
+  /**
+   * Reads Ever Platform's list of links once the link is stored. A removal (in app.ever.co, or an unlink here while a
+   * stalled redemption still held the answer) or a suspension that came before the store has no later tenant link event
+   * to show it here, so the row follows the list now. When the list cannot be read, the row stays as stored: the next
+   * tenant link event, or Disconnect, brings the two sides together.
+   */
+  private async followList(
+    client: EverConnectPlatformClient,
+    connection: EverConnectConnection,
+    organizationId: string,
+    linkId: string,
+    stored: string,
+  ): Promise<void> {
+    let listed: PlatformTenantLink | undefined;
+    try {
+      const self = await client.self();
+      if (self.status === 'revoked' || self.status === 'disconnected') return;
+      listed = (self.links || []).find(link => link.id === linkId && link.productTenantId === organizationId);
+    } catch (error) {
+      await this.connect.handleCallError(error, 'org_link_check', connection.kid);
+      return;
+    }
+    const next = listed && LINKED_STATES.includes(listed.state) ? listed.state : 'unlinked';
+    if (next === stored) return;
+    const now = Date.now();
+    const { affected } = await this.links.update(
+      { organizationId, tenantLinkId: linkId, state: stored },
+      next === 'unlinked' ? unlinkedOrgLink(now) : { state: next, updatedAt: now },
+    );
+    if (!affected) return;
+    await this.audit.record('org_link.state', 'platform', `organization=${organizationId} link=${linkId} state=${next}`);
+    if (next === 'unlinked') {
+      this.logger.warn('ever_connect.org_link outcome=removed_meanwhile');
+      throw refuse(
+        HttpStatus.CONFLICT,
+        'link_removed',
+        'Ever Platform removed this link while it was being made, so nothing is linked. Make a new link code to link again',
+      );
+    }
   }
 
   /**
@@ -414,9 +456,10 @@ export class EverConnectOrgLinksService {
   }
 
   /**
-   * Ever Platform answered a link of another tenant than the organization: an Ever Platform whose catalog still links
-   * Ever Traduora only as a whole installation (`*`). Nothing is stored. A whole-installation link this redemption made
-   * (not the installation's own one) is removed again: an organization's admin never links the whole installation.
+   * Ever Platform answered a link of another tenant than the organization: an Ever Platform that still links Ever
+   * Traduora only as a whole installation (`*`). Nothing is stored. A whole-installation link this redemption made (not
+   * the installation's own one) is removed again: an organization's admin never links the whole installation. A link of
+   * any other tenant (a project, another organization) is never removed: it is not this redemption's to remove.
    */
   private async refuseWholeInstallation(
     client: EverConnectPlatformClient,
@@ -425,16 +468,21 @@ export class EverConnectOrgLinksService {
     organizationId: string,
     actorRef: string,
   ): Promise<never> {
-    const removed = answer.id === ownLinkId ? 'kept' : await removeQuietly(client, answer.id);
-    await this.audit.record('org_link.refused', actorRef, `organization=${organizationId} reason=whole_installation link=${removed}`);
-    this.logger.warn(`ever_connect.org_link outcome=refused reason=whole_installation link=${removed}`);
+    const whole = answer.productTenantId === '*';
+    const removed = !whole || answer.id === ownLinkId ? 'kept' : await removeQuietly(client, answer.id);
+    const reason = whole ? 'whole_installation' : 'other_tenant';
+    await this.audit.record('org_link.refused', actorRef, `organization=${organizationId} reason=${reason} link=${removed}`);
+    this.logger.warn(`ever_connect.org_link outcome=refused reason=${reason} link=${removed}`);
     throw refuse(
       HttpStatus.CONFLICT,
       'org_links_unsupported',
-      removed === 'remove_failed'
-        ? 'Ever Platform links this installation only as a whole, not one organization, so no link was stored here. Remove the link ' +
+      !whole
+        ? 'Ever Platform answered with the link of another part of this installation, not of this organization, so no link was ' +
+            'stored here. Ask the operator of this installation'
+        : removed === 'remove_failed'
+          ? 'Ever Platform links this installation only as a whole, not one organization, so no link was stored here. Remove the link ' +
             'of the whole installation this code made in app.ever.co'
-        : 'Ever Platform links this installation only as a whole, not one organization, so no link was stored here. Ask the operator ' +
+          : 'Ever Platform links this installation only as a whole, not one organization, so no link was stored here. Ask the operator ' +
             'of this installation',
     );
   }

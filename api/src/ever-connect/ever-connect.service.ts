@@ -365,27 +365,38 @@ export class EverConnectService {
         remote = problem ? `${problem.status}:${problem.code}` : 'unreachable';
       }
     }
-    connection.status = 'disconnected';
-    connection.connectPrivateKeyEnc = null;
-    connection.connectPublicKey = null;
-    connection.kid = null;
-    connection.entitlements = null;
-    connection.entitlementError = null;
-    connection.feedCursor = null;
-    connection.linkState = connection.linkId ? 'unlinked' : null;
-    connection.nextHeartbeatAt = null;
-    connection.nextEntitlementAt = null;
-    connection.updatedAt = Date.now();
+    const ended: Partial<EverConnectConnection> = {
+      status: 'disconnected',
+      connectPrivateKeyEnc: null,
+      connectPublicKey: null,
+      kid: null,
+      entitlements: null,
+      entitlementError: null,
+      feedCursor: null,
+      linkState: connection.linkId ? 'unlinked' : null,
+      nextHeartbeatAt: null,
+      nextEntitlementAt: null,
+      updatedAt: Date.now(),
+    };
     this.cachedClient = null;
-    // The connection, its integration states, its person links and the organizations' links end together
-    await this.connections.manager.transaction(async manager => {
-      await manager.save(connection);
+    // The connection, its integration states, its person links and the organizations' links end together. Only the
+    // connection this disconnect started with ends: the update matches its key, so a disconnect and a new connect made
+    // meanwhile by another request are never overwritten, and the rows of the new connection stay
+    const local = await this.connections.manager.transaction(async manager => {
+      const { affected } = await manager.update(
+        EverConnectConnection,
+        { id: CONNECTION_ID, kid: connection.kid === null ? IsNull() : connection.kid },
+        ended,
+      );
+      if (!affected) return 'superseded';
       await manager.createQueryBuilder().delete().from(EverConnectIntegration).execute();
       await manager.createQueryBuilder().delete().from(EverConnectPersonLink).execute();
       await endOrgLinks(manager);
+      return 'done';
     });
-    await this.audit.record('instance.disconnect', actorRef, `remote=${remote}`);
-    this.logger.log(`ever_connect.disconnect remote=${remote}`);
+    const detail = local === 'done' ? `remote=${remote}` : `remote=${remote} local=${local}`;
+    await this.audit.record('instance.disconnect', actorRef, detail);
+    this.logger.log(`ever_connect.disconnect ${detail}`);
     return this.status();
   }
 

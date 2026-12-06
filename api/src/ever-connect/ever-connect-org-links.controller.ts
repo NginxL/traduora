@@ -89,7 +89,7 @@ export class EverConnectOrgLinksController {
       '`not_connected`, `connection_pending_approval`, `already_linked`, `link_in_progress`, `linked_elsewhere`, `link_codes_unavailable`, ' +
       '`org_links_unsupported` (Ever Platform links this installation only as a whole), `installation_linked` (the installation is ' +
       'linked as a whole, so none of its organizations one by one), `org_links_refused` (Ever Platform links no organization of this ' +
-      'installation one by one)',
+      'installation one by one), `link_removed` (Ever Platform removed the link while it was being made)',
   })
   @ApiResponse({
     status: HttpStatus.UNPROCESSABLE_ENTITY,

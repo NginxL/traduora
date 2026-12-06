@@ -179,6 +179,7 @@ describe('OrganizationEverConnectComponent', () => {
     expect(orgLinkErrorMessage(refusal(409, 'installation_linked'), 'link')).toContain('connected to an Ever organization as a whole');
     expect(orgLinkErrorMessage(refusal(409, 'org_links_refused'), 'link')).toContain('does not connect the organizations of this installation');
     expect(orgLinkErrorMessage(refusal(422, 'tenant_refused'), 'link')).toContain('did not accept this organization');
+    expect(orgLinkErrorMessage(refusal(409, 'link_removed'), 'link')).toContain('removed this link while it was being made');
   });
 
   it('names the refusal of a removal by Ever Platform', () => {
