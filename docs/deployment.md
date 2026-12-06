@@ -30,7 +30,7 @@ The quickest way to try Traduora is by using our example docker-compose setup:
 
 ```sh
 git clone https://github.com/ever-co/traduora
-cd ever-traduora
+cd traduora
 docker-compose -f docker-compose.demo.yaml up
 ```
 
@@ -99,7 +99,7 @@ git clone https://github.com/ever-co/traduora
 Now just set the repo as the current directory and build:
 
 ```sh
-cd ever-traduora && bin/build.sh
+cd traduora && bin/build.sh
 ```
 
 After the build completes, you should have the build outputs in the `dist` directory. You can copy those to your server and start it by running the following script:
