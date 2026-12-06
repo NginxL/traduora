@@ -168,16 +168,19 @@ export class EverConnectOrgLinksService {
       // Ever Platform keeps one link of the organization, and answers that link to a redemption with a code of the same
       // Ever organization: the link it made is never removed here (another redemption may be storing it). Once no other
       // redemption is in progress, this one stores it itself; while one is, the link is left to it
-      const again = await this.claim(organizationId, connection).catch((error: unknown) => {
+      let again: string;
+      try {
+        again = await this.claim(organizationId, connection);
+      } catch (error) {
+        // Another redemption is in progress (`link_in_progress`), or the organization has another link (`already_linked`)
         if (error instanceof EverPlatformException && (error.code === 'link_in_progress' || error.code === 'already_linked')) {
-          return null;
+          await this.leftToOther(organizationId, actorRef);
         }
         throw error;
-      });
-      affected = again ? await this.store(organizationId, again, answer, state, connection, actorRef) : 0;
+      }
+      affected = await this.store(organizationId, again, answer, state, connection, actorRef);
       if (!affected) {
-        await this.audit.record('org_link.refused', actorRef, `organization=${organizationId} reason=claim_lost link=left`);
-        this.logger.warn('ever_connect.org_link outcome=refused reason=claim_lost link=left');
+        await this.leftToOther(organizationId, actorRef);
         throw refuse(HttpStatus.CONFLICT, 'link_in_progress', 'Another link of this organization was being made; reload the page');
       }
     }
@@ -360,6 +363,12 @@ export class EverConnectOrgLinksService {
           );
     }
     return token;
+  }
+
+  /** A redemption whose claim was taken over left the link Ever Platform made to the redemption that took it over. */
+  private async leftToOther(organizationId: string, actorRef: string): Promise<void> {
+    await this.audit.record('org_link.refused', actorRef, `organization=${organizationId} reason=claim_lost link=left`);
+    this.logger.warn('ever_connect.org_link outcome=refused reason=claim_lost link=left');
   }
 
   /** Stores the link Ever Platform answered, while this redemption still holds the row: how many rows it changed. */

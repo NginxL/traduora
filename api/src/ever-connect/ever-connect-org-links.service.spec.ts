@@ -316,11 +316,12 @@ describeOnSqlite('EverConnectOrgLinksService', () => {
       expect((await orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1')).link.state).toBe('active');
     });
 
-    /** Runs `meanwhile` once Ever Platform answered a redemption, before the link is stored here. */
+    /** Runs `meanwhile` once Ever Platform answered the next redemption, before the link is stored here (once only). */
     const whileRedeeming = async (connect: EverConnectService, meanwhile: (answer: TenantLinkAnswer) => Promise<unknown>) => {
       const live = await connect.liveClient();
       const create = live.client.createTenantLink.bind(live.client);
       live.client.createTenantLink = async (input, idempotencyKey) => {
+        live.client.createTenantLink = create;
         const answer = await create(input, idempotencyKey);
         await meanwhile(answer);
         return answer;
@@ -364,6 +365,27 @@ describeOnSqlite('EverConnectOrgLinksService', () => {
           { state: 'active', claimToken: null, tenantLinkId: made.id, everOrgId: made.orgId, registryInstanceId: REGISTRY_ID, updatedAt: Date.now() },
         );
       expect((await orgLinks.view(organization.id)).link).toMatchObject({ state: 'active', everOrgId: ACME });
+      expect(Object.keys(platform.tenantLinks)).toEqual([made.id]);
+    });
+
+    it('gets the link it left back when the redemption in progress then fails', async () => {
+      const { orgLinks, connect } = await connected();
+      let made: TenantLinkAnswer;
+      await whileRedeeming(connect, answer => {
+        made = answer;
+        return dataSource
+          .getRepository(EverConnectOrgLink)
+          .update({ organizationId: organization.id }, { claimToken: 'another-request', updatedAt: Date.now() });
+      });
+      expect(await refusal(orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1'))).toEqual({ status: 409, code: 'link_in_progress' });
+      // The other redemption fails and gives the row back: Ever Platform still has the link, this installation does not
+      await dataSource
+        .getRepository(EverConnectOrgLink)
+        .update({ organizationId: organization.id, claimToken: 'another-request' }, { state: 'unlinked', claimToken: null, updatedAt: Date.now() });
+      expect((await orgLinks.view(organization.id)).link).toBeNull();
+      // A redemption with a code of the same Ever organization gets that link from Ever Platform and stores it
+      expect((await orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1')).link).toMatchObject({ state: 'active', everOrgId: ACME });
+      expect((await row()).tenantLinkId).toBe(made.id);
       expect(Object.keys(platform.tenantLinks)).toEqual([made.id]);
     });
 
