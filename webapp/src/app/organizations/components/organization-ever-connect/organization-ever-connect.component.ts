@@ -24,9 +24,10 @@ const ERRORS: Record<string, string> = {
   linked_elsewhere: 'On Ever Platform, this organization is connected to another Ever organization. Remove that link in app.ever.co first.',
   link_codes_unavailable: 'Ever Platform does not take link codes at the address this installation uses.',
   org_links_unsupported:
-    'Ever Platform links this installation only as a whole, not one organization at a time, so nothing was connected. Ask the operator of this installation.',
+    'Ever Platform links this installation only as a whole, not one organization at a time, so Traduora stored no link. If app.ever.co ' +
+    'shows a new link of the whole installation, remove it there, and ask the operator of this installation.',
   rate_limited: 'Too many attempts. Wait a minute, then try again.',
-  platform_unavailable: 'Ever Platform could not be reached. Nothing was changed; try again later.',
+  platform_unavailable: 'Ever Platform could not be reached, or did not answer. Nothing was stored here; try again later.',
   not_linked: 'This organization is not connected.',
   no_destination: 'The Ever Platform address of this server cannot be used, so the link stays. The operator of this installation fixes it.',
 };
@@ -83,6 +84,8 @@ export class OrganizationEverConnectComponent implements OnChanges {
 
   /** Answers for another organization, or read before the last change, are dropped. */
   private generation = 0;
+  /** The link or unlink in progress: only it ends `busy` (one for another organization does not). */
+  private operation = 0;
 
   constructor(
     private readonly orgLinks: OrganizationEverConnectService,
@@ -94,7 +97,11 @@ export class OrganizationEverConnectComponent implements OnChanges {
     if (!change || (change.previousValue && change.currentValue && change.previousValue.id === change.currentValue.id)) {
       return;
     }
-    // Another organization (the page is reused for it): nothing of the previous one carries over
+    // Another organization (the page is reused for it, or none): nothing of the previous one carries over, and its answers
+    // still on their way are dropped
+    this.generation++;
+    this.operation++;
+    this.busy = false;
     this.state = null;
     this.loadFailed = false;
     this.confirmUnlink = false;
@@ -142,11 +149,12 @@ export class OrganizationEverConnectComponent implements OnChanges {
       return;
     }
     const generation = ++this.generation;
+    const operation = ++this.operation;
     this.busy = true;
     this.errorMessage = null;
     this.orgLinks
       .link(organizationId, this.form.getRawValue().code.trim())
-      .pipe(finalize(() => (this.busy = false)))
+      .pipe(finalize(() => this.done(operation)))
       .subscribe({
         next: state => {
           if (generation === this.generation) {
@@ -167,17 +175,24 @@ export class OrganizationEverConnectComponent implements OnChanges {
       });
   }
 
+  private done(operation: number): void {
+    if (operation === this.operation) {
+      this.busy = false;
+    }
+  }
+
   unlink(): void {
     const organizationId = this.organization && this.organization.id;
     if (!organizationId || this.busy) {
       return;
     }
     const generation = ++this.generation;
+    const operation = ++this.operation;
     this.busy = true;
     this.errorMessage = null;
     this.orgLinks
       .unlink(organizationId)
-      .pipe(finalize(() => (this.busy = false)))
+      .pipe(finalize(() => this.done(operation)))
       .subscribe({
         next: state => {
           if (generation === this.generation) {

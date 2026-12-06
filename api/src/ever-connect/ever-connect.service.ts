@@ -498,12 +498,14 @@ export class EverConnectService {
   /**
    * Reads the installation's own state and its link again: while waiting for approval (every minute), and after a feed
    * event about the link. An approval starts the documents and the integrations; a removed link drops its document.
-   * Answers every tenant link Ever Platform listed (for the organizations' links), or `null` when nothing was read.
+   * Answers every tenant link Ever Platform listed (for the organizations' links) and when the list was asked for, or
+   * `null` when nothing was read.
    */
-  async refreshSelf(): Promise<{ links: PlatformTenantLink[]; registryInstanceId: string | null } | null> {
+  async refreshSelf(): Promise<{ links: PlatformTenantLink[]; registryInstanceId: string | null; readAt: number } | null> {
     const live = await this.liveClient();
     if (!live) return null;
     const { connection, client } = live;
+    const readAt = Date.now();
     const self = await client.self();
     if (self.status === 'revoked' || self.status === 'disconnected') {
       // An answer read for a connection that was replaced meanwhile never ends the new one
@@ -532,7 +534,7 @@ export class EverConnectService {
       await this.refreshEntitlements('system').catch(() => undefined);
       await this.refreshIntegrations().catch(() => undefined);
     }
-    return { links: self.links || [], registryInstanceId: connection.registryInstanceId };
+    return { links: self.links || [], registryInstanceId: connection.registryInstanceId, readAt };
   }
 
   /**

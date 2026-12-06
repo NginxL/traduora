@@ -18,6 +18,7 @@ import { SnakeNamingStrategy } from '../utils/snake-naming-strategy';
 import { EverConnectAuditService } from './ever-connect-audit.service';
 import { EverConnectOrgLinksEnabledGuard } from './ever-connect-org-links.controller';
 import { EverConnectOrgLinksService, linkIdempotencyKey, ORG_LINK_CLAIM_STALE_MS } from './ever-connect-org-links.service';
+import { TenantLinkAnswer } from './ever-connect-platform.client';
 import { EverConnectSchedulerService } from './ever-connect-scheduler.service';
 import { EverConnectService } from './ever-connect.service';
 import { EverConnectSettings } from './ever-connect.settings';
@@ -302,6 +303,70 @@ describeOnSqlite('EverConnectOrgLinksService', () => {
       expect((await orgLinks.view(organization.id)).link).toBeNull();
       expect((await orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1')).link.state).toBe('active');
     });
+
+    /** Runs `meanwhile` once Ever Platform answered a redemption, before the link is stored here. */
+    const whileRedeeming = async (connect: EverConnectService, meanwhile: (answer: TenantLinkAnswer) => Promise<unknown>) => {
+      const live = await connect.liveClient();
+      const create = live.client.createTenantLink.bind(live.client);
+      live.client.createTenantLink = async (input, idempotencyKey) => {
+        const answer = await create(input, idempotencyKey);
+        await meanwhile(answer);
+        return answer;
+      };
+    };
+
+    it('removes the link on Ever Platform when another redemption took the organization meanwhile', async () => {
+      const { orgLinks, connect } = await connected();
+      await whileRedeeming(connect, () =>
+        dataSource
+          .getRepository(EverConnectOrgLink)
+          .update({ organizationId: organization.id }, { claimToken: 'another-request', updatedAt: Date.now() }),
+      );
+      expect(await refusal(orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1'))).toEqual({ status: 409, code: 'link_in_progress' });
+      // Not stored here, so not kept there either
+      expect(platform.names()).toContain('removeTenantLink');
+      expect(platform.tenantLinks).toEqual({});
+      const entry = (await dataSource.getRepository(EverConnectAudit).find()).find(audit => audit.action === 'org_link.refused');
+      expect(entry.detail).toBe(`organization=${organization.id} reason=claim_lost link=removed`);
+    });
+
+    it('answers the link another redemption stored meanwhile', async () => {
+      const { orgLinks, connect } = await connected();
+      await whileRedeeming(connect, answer =>
+        dataSource.getRepository(EverConnectOrgLink).update(
+          { organizationId: organization.id },
+          {
+            state: 'active',
+            claimToken: null,
+            tenantLinkId: answer.id,
+            everOrgId: answer.orgId,
+            registryInstanceId: REGISTRY_ID,
+            updatedAt: Date.now(),
+          },
+        ),
+      );
+      expect((await orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1')).link).toMatchObject({ state: 'active', everOrgId: ACME });
+      expect(platform.names()).not.toContain('removeTenantLink');
+    });
+
+    it('ends with a disconnect made meanwhile', async () => {
+      const { orgLinks, connect } = await connected();
+      await whileRedeeming(connect, () => connect.disconnect('user:operator'));
+      expect(await refusal(orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1'))).toEqual({ status: 409, code: 'not_connected' });
+      expect(await row()).toMatchObject({ state: 'unlinked', tenantLinkId: null });
+    });
+
+    it('ends with a disconnect made while the link was stored', async () => {
+      const { orgLinks, connect } = await connected();
+      const read = connect.read.bind(connect);
+      // The connection as it is read once the link is stored: another API process disconnected it
+      jest
+        .spyOn(connect, 'read')
+        .mockImplementationOnce(read)
+        .mockImplementationOnce(async () => ({ ...(await read()), status: 'disconnected' }));
+      expect(await refusal(orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1'))).toEqual({ status: 409, code: 'not_connected' });
+      expect(await row()).toMatchObject({ state: 'unlinked', tenantLinkId: null });
+    });
   });
 
   it('does not count a link of an earlier connection, and replaces it', async () => {
@@ -396,12 +461,29 @@ describeOnSqlite('EverConnectOrgLinksService', () => {
     );
   });
 
+  it('keeps a link made after Ever Platform listed the links', async () => {
+    const { orgLinks } = await connected();
+    const listedAt = Date.now() - 60 * 1000;
+    await orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1');
+    // A list read before the link was made does not name it: that is not a removal
+    await orgLinks.sync([], REGISTRY_ID, listedAt);
+    expect((await orgLinks.view(organization.id)).link.state).toBe('active');
+    // A list read after it does
+    await orgLinks.sync([], REGISTRY_ID, Date.now());
+    expect((await orgLinks.view(organization.id)).link).toBeNull();
+  });
+
   it('ends every link with a disconnect, and with a revocation', async () => {
     const { orgLinks, connect } = await connected();
     await orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1');
     await connect.disconnect('user:operator');
     expect(await orgLinks.view(organization.id)).toEqual({ connected: false, connectionStatus: 'disconnected', link: null });
     expect(await row()).toMatchObject({ state: 'unlinked', tenantLinkId: null });
+    // A row that still names a link of the ended connection is not shown as a link
+    await dataSource
+      .getRepository(EverConnectOrgLink)
+      .update({ organizationId: organization.id }, { state: 'active', tenantLinkId: 'LEFT-OVER', registryInstanceId: REGISTRY_ID });
+    expect((await orgLinks.view(organization.id)).link).toBeNull();
 
     await connect.connect('EVC-TEST-0000-0001', 'Our translations', 'user:operator');
     await orgLinks.link(other.id, 'EVL-TEST-0000-0002', 'user:u1');

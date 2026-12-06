@@ -342,7 +342,7 @@ export class EverConnectSchedulerService implements OnModuleInit, OnModuleDestro
       const self = await this.connect.refreshSelf();
       // A link of an organization removed in app.ever.co (or suspended, orphaned) is shown as Ever Platform has it
       if (self && this.orgLinks) {
-        await this.orgLinks.sync(self.links, self.registryInstanceId);
+        await this.orgLinks.sync(self.links, self.registryInstanceId, self.readAt);
       }
     }
     if (has('ever.consent')) {

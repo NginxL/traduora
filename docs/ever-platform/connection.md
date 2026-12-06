@@ -191,31 +191,38 @@ connection key, which is stored encrypted with a key derived from `TR_SECRET`. S
 a provisioning answer, it is bound to the connection that made it by its Registry id, and a link of an earlier connection
 does not count.
 
-One organization has at most one link. **Disconnect** on the same panel tells Ever Platform first
-(`DELETE /v1/instances/me/tenant-links/<link>`); when Ever Platform cannot be reached the link stays, so the two sides
-never disagree, and a link Ever Platform no longer has counts as removed. A link removed, suspended or orphaned in
+One organization has at most one link. Of two redemptions for the same organization at once, the one that loses stores
+nothing and removes the link it made on Ever Platform (`409 link_in_progress`, audit `org_link.refused` with
+`reason=claim_lost`). **Disconnect** on the same panel tells Ever Platform first
+(`DELETE /v1/instances/me/tenant-links/<link>`) and ends the link here only once Ever Platform removed it. When Ever
+Platform cannot be reached, or its answer is lost, the link stays here (`502 platform_unavailable`), although Ever
+Platform may have removed it meanwhile: the next tenant link event of the feed, or **Disconnect** again (a link Ever
+Platform no longer has counts as removed), brings the two sides together. A link removed, suspended or orphaned in
 app.ever.co shows as such after the next tenant link event of the feed. Disconnecting the installation, or Ever Platform
-revoking it, ends the link of every organization. An organization deleted here takes its link row with it; Ever Platform
-is not told, so remove that link in app.ever.co.
+revoking it, ends the link of every organization: the rows stay, as `unlinked` with no link id. An organization deleted
+here takes its link row with it; Ever Platform is not told, so remove that link in app.ever.co.
 
 The panel acts on these answers: `400 code_invalid` (not a link code), `409` `not_connected`,
 `connection_pending_approval`, `connection_unusable`, `already_linked`, `link_in_progress`, `linked_elsewhere` (Ever
 Platform has the organization linked to another Ever organization), `link_codes_unavailable`, `org_links_unsupported` or
 `no_destination` (the Ever Platform address of this server cannot be used; the link stays),
 `422` `code_invalid` or `product_mismatch` (Ever Platform refused the code), `429 rate_limited` and
-`502 platform_unavailable` (nothing changed). A member, an API client or anyone else gets 404. The audit trail records
-`org_link.create`, `org_link.remove`, `org_link.state` and `org_link.refused`.
+`502 platform_unavailable` (nothing was stored here). A member of the organization, or anyone outside it, gets 404; a
+request without a signed-in user, or with an API client's token, gets 401. With the switch off every caller gets 404.
+The audit trail records `org_link.create`, `org_link.remove`, `org_link.state` and `org_link.refused`.
 
 **It needs an Ever Platform that links one Traduora organization.** Ever Platform's catalog lists Traduora as one tenant
 per installation, and an Ever Platform that links a redeemed link code to the whole installation (`*`) instead of the
 organization gets no link stored here: Traduora removes a whole-installation link the redemption made (never the one the
-installation was connected with), records `org_link.refused` and answers `409 org_links_unsupported`. Keep the switch off
-until Ever Platform links Traduora organizations one at a time.
+installation was connected with), records `org_link.refused` and answers `409 org_links_unsupported`. When that removal
+fails, the audit row and the log say `link=remove_failed`: remove the link of the whole installation in app.ever.co.
+Keep the switch off until Ever Platform links Traduora organizations one at a time.
 
 ## Disconnect
 
 **Disconnect** tells Ever Platform the installation leaves your organization, then deletes the connection key, the
-entitlement documents, the integration states, the person links and the organization links here. When Ever Platform cannot be reached, the connection ends here
+entitlement documents, the integration states and the person links here, and ends the organization links (their rows
+stay, with no link). When Ever Platform cannot be reached, the connection ends here
 anyway. The anonymous usage statistics are not affected. If Ever Platform revokes the installation, Traduora stops every
 call and the page asks for a new code.
 

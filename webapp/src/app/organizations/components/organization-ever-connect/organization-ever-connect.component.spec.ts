@@ -156,6 +156,24 @@ describe('OrganizationEverConnectComponent', () => {
     http.expectNone(url('o2'));
   });
 
+  it('does not keep the next organization waiting for an answer about the previous one', () => {
+    const fixture = render(req => req.flush({ data: unlinked }));
+    const component = fixture.componentInstance;
+    component.form.controls.code.setValue('EVL-TEST-0000-0001');
+    component.link();
+    const pending = http.expectOne(req => req.method === 'POST');
+    fixture.componentRef.setInput('organization', { ...acme, id: 'o2', name: 'Globex' });
+    fixture.detectChanges();
+    expect(component.busy).toBe(false);
+    http.expectOne(url('o2')).flush({ data: unlinked });
+    // The answer about the previous organization changes nothing here
+    pending.flush({ data: linked });
+    fixture.detectChanges();
+    expect(testId(fixture, 'ever-connect-linked')).toBeNull();
+    expect(testId(fixture, 'ever-connect-form')).not.toBeNull();
+    expect(component.busy).toBe(false);
+  });
+
   it('names the refusal of a removal by Ever Platform', () => {
     const conflict = new HttpErrorResponse({ status: 409, error: { error: { code: 'forbidden' } } });
     expect(orgLinkErrorMessage(conflict, 'unlink')).toContain('did not remove the link');

@@ -29,8 +29,9 @@ const LINK_THROTTLE = { default: { limit: 10, ttl: 60000 } };
 /**
  * An organization's link to an Ever Platform organization
  * (`/api/v1/organizations/:organizationId/ever-connect/link`): read it, make it with a link code from app.ever.co, remove
- * it. The owner and the admins of the organization only (`EditOrganization`; a member, an API key or anyone else gets
- * 404). Present only with the connection module loaded, and answering only with `TR_EVER_CONNECT_ORG_LINKS_ENABLED=true`.
+ * it. The owner and the admins of the organization only (`EditOrganization`: a member or anyone outside the organization
+ * gets 404, a caller who is not a signed-in user 401). Present only with the connection module loaded, and answering only
+ * with `TR_EVER_CONNECT_ORG_LINKS_ENABLED=true`.
  * No answer ever carries a code, a key or a document.
  */
 @Controller('api/v1/organizations/:organizationId/ever-connect')
@@ -66,7 +67,7 @@ export class EverConnectOrgLinksController {
   })
   @ApiResponse({ status: HttpStatus.UNPROCESSABLE_ENTITY, description: 'Ever Platform refused the code: `code_invalid`, `product_mismatch`' })
   @ApiResponse({ status: HttpStatus.TOO_MANY_REQUESTS, description: '`rate_limited`' })
-  @ApiResponse({ status: HttpStatus.BAD_GATEWAY, description: '`platform_unavailable`: nothing was linked' })
+  @ApiResponse({ status: HttpStatus.BAD_GATEWAY, description: '`platform_unavailable`: no link was stored here' })
   async link(@Req() req, @Param('organizationId') organizationId: string, @Body() body: EverConnectOrgLinkRequest) {
     return { data: await this.orgLinks.link(organizationId, body?.code, actor(req)) };
   }

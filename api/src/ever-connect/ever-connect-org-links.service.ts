@@ -34,6 +34,20 @@ export interface EverConnectOrgLinkView {
 
 const refuse = (status: HttpStatus, code: string, message: string) => new EverPlatformException(status, code, message);
 
+/** Whether `current` is still the active connection a request started with (a reconnect has another key). */
+const sameConnection = (current: EverConnectConnection | null, started: EverConnectConnection) =>
+  !!current && current.status === 'active' && current.kid === started.kid && current.registryInstanceId === started.registryInstanceId;
+
+/** Removes a tenant link this installation made, as far as Ever Platform can be told: `removed` or `remove_failed`. */
+const removeQuietly = (client: EverConnectPlatformClient, linkId: string): Promise<string> =>
+  client.removeTenantLink(linkId).then(
+    () => 'removed',
+    (error: unknown) => {
+      const problem = problemOf(error);
+      return problem && (problem.status === 404 || problem.status === 410) ? 'removed' : 'remove_failed';
+    },
+  );
+
 /**
  * The idempotency key of a redemption: the same code for the same organization under the same connection is one request,
  * so a retry after a lost answer gets the same link. The code itself is never stored.
@@ -79,19 +93,25 @@ export class EverConnectOrgLinksService {
     return {
       connected: !!connection && connection.status === 'active' && this.settings.apiUrl !== null,
       connectionStatus: connection && connection.status !== 'connecting' ? connection.status : 'not_connected',
-      link: this.shown(row, connection ? connection.registryInstanceId : null, Date.now()),
+      link: this.shown(row, connection, Date.now()),
     };
   }
 
-  private shown(row: EverConnectOrgLink | null, registryInstanceId: string | null, now: number): EverConnectOrgLinkView['link'] {
+  private shown(row: EverConnectOrgLink | null, connection: EverConnectConnection | null, now: number): EverConnectOrgLinkView['link'] {
     if (!row) {
       return null;
     }
     if (row.state === 'linking') {
       return row.updatedAt > now - ORG_LINK_CLAIM_STALE_MS ? { state: 'linking', everOrgId: null, everOrgHandle: null, linkedAt: null } : null;
     }
-    // A link of an earlier connection is not a link: Ever Platform ended it with that connection
-    if (!LINKED_STATES.includes(row.state) || !registryInstanceId || row.registryInstanceId !== registryInstanceId) {
+    // A link of an earlier or an ended connection is not a link: Ever Platform ended it with that connection
+    if (
+      !LINKED_STATES.includes(row.state) ||
+      !connection ||
+      connection.status !== 'active' ||
+      !connection.registryInstanceId ||
+      row.registryInstanceId !== connection.registryInstanceId
+    ) {
       return null;
     }
     return { state: row.state, everOrgId: row.everOrgId, everOrgHandle: row.everOrgHandle, linkedAt: row.linkedAt };
@@ -156,10 +176,25 @@ export class EverConnectOrgLinksService {
     }
     if (!affected) {
       // The claim went meanwhile: a disconnect ended every link, or another redemption took over an interrupted one
-      const current = await this.connect.read();
-      throw current && current.status === 'active' && current.registryInstanceId === connection.registryInstanceId
-        ? refuse(HttpStatus.CONFLICT, 'link_in_progress', 'Another link of this organization was being made; reload the page')
-        : refuse(HttpStatus.CONFLICT, 'not_connected', 'This installation was disconnected from Ever Platform meanwhile');
+      if (!sameConnection(await this.connect.read(), connection)) {
+        // Ever Platform ends the links of a connection with it
+        throw refuse(HttpStatus.CONFLICT, 'not_connected', 'This installation was disconnected from Ever Platform meanwhile');
+      }
+      const current = await this.links.findOne({ where: { organizationId } });
+      if (current && current.tenantLinkId === answer.id) {
+        // The redemption that took over stored this same link
+        return this.view(organizationId);
+      }
+      // Not stored here, so not kept on Ever Platform either: the two sides agree
+      const removed = await removeQuietly(client, answer.id);
+      await this.audit.record('org_link.refused', actorRef, `organization=${organizationId} reason=claim_lost link=${removed}`);
+      this.logger.warn(`ever_connect.org_link outcome=refused reason=claim_lost link=${removed}`);
+      throw refuse(HttpStatus.CONFLICT, 'link_in_progress', 'Another link of this organization was being made; reload the page');
+    }
+    if (!sameConnection(await this.connect.read(), connection)) {
+      // A disconnect or a revocation ended the connection while the link was stored: the link ends with the others
+      await this.links.update({ organizationId, tenantLinkId: answer.id }, unlinkedOrgLink(Date.now()));
+      throw refuse(HttpStatus.CONFLICT, 'not_connected', 'This installation was disconnected from Ever Platform meanwhile');
     }
     await this.audit.record('org_link.create', actorRef, `organization=${organizationId} link=${answer.id}`);
     this.logger.log(`ever_connect.org_link outcome=linked state=${state}`);
@@ -234,18 +269,20 @@ export class EverConnectOrgLinksService {
    * After a tenant link event of the feed: Ever Platform's states win. A link it no longer lists (removed in app.ever.co)
    * ends here; a suspended or orphaned one is shown as such. Only the links of the connection `registryInstanceId`.
    */
-  async sync(platformLinks: ReadonlyArray<PlatformTenantLink>, registryInstanceId: string | null): Promise<void> {
+  async sync(platformLinks: ReadonlyArray<PlatformTenantLink>, registryInstanceId: string | null, readAt: number): Promise<void> {
     if (!registryInstanceId) return;
     const rows = await this.links.find({ where: { registryInstanceId } });
     const byId = new Map(platformLinks.map(link => [link.id, link]));
     for (const row of rows) {
       if (!LINKED_STATES.includes(row.state) || !row.tenantLinkId) continue;
+      // A link made or changed after Ever Platform's list was read is not in it: the next tenant link event covers it
+      if (row.updatedAt > readAt) continue;
       const remote = byId.get(row.tenantLinkId);
       const next = remote && LINKED_STATES.includes(remote.state) ? remote.state : 'unlinked';
       if (next === row.state) continue;
       const now = Date.now();
       const { affected } = await this.links.update(
-        { organizationId: row.organizationId, tenantLinkId: row.tenantLinkId, state: row.state },
+        { organizationId: row.organizationId, tenantLinkId: row.tenantLinkId, state: row.state, updatedAt: row.updatedAt },
         next === 'unlinked' ? unlinkedOrgLink(now) : { state: next, updatedAt: now },
       );
       if (affected) {
@@ -337,22 +374,17 @@ export class EverConnectOrgLinksService {
     organizationId: string,
     actorRef: string,
   ): Promise<never> {
-    let removed = 'kept';
-    if (answer.id !== ownLinkId) {
-      removed = await client.removeTenantLink(answer.id).then(
-        () => 'removed',
-        error => {
-          const problem = problemOf(error);
-          return problem && (problem.status === 404 || problem.status === 410) ? 'removed' : 'remove_failed';
-        },
-      );
-    }
+    const removed = answer.id === ownLinkId ? 'kept' : await removeQuietly(client, answer.id);
     await this.audit.record('org_link.refused', actorRef, `organization=${organizationId} reason=whole_installation link=${removed}`);
     this.logger.warn(`ever_connect.org_link outcome=refused reason=whole_installation link=${removed}`);
     throw refuse(
       HttpStatus.CONFLICT,
       'org_links_unsupported',
-      'Ever Platform links this installation only as a whole, not one organization, so nothing was linked. Ask the operator of this installation',
+      removed === 'remove_failed'
+        ? 'Ever Platform links this installation only as a whole, not one organization, so no link was stored here. Remove the link ' +
+            'of the whole installation this code made in app.ever.co'
+        : 'Ever Platform links this installation only as a whole, not one organization, so no link was stored here. Ask the operator ' +
+            'of this installation',
     );
   }
 
