@@ -10,6 +10,7 @@ import {
   PlatformTenantLink,
   PlatformIntegrationState,
   ProvisionComplete,
+  selfFromAnswer,
   StoredEntitlement,
 } from '../src/ever-connect/ever-connect-platform.client';
 
@@ -163,13 +164,15 @@ export class FakeEverPlatform {
       heartbeat: async body => this.record('heartbeat', body),
       self: async () => {
         this.record('self');
-        const own = { id: '01JMQCKLINK000000000000000', state: this.linkState, displayName: 'Traduora' };
-        const others = Object.values(this.tenantLinks).map(({ id, state, productTenantId }) => ({ id, state, productTenantId }));
-        return {
-          status: this.instanceStatus,
-          link: own,
-          links: [...(this.linkState === 'unlinked' ? [] : [{ id: own.id, state: own.state, productTenantId: '*' }]), ...others],
-        };
+        // As `GET /v1/instances/me` lists them, the organizations' links before the installation's own: what the
+        // installation's link is, is read by the same code as for the real answer
+        return selfFromAnswer({
+          instance: { status: this.instanceStatus },
+          tenant_links: [
+            ...Object.values(this.tenantLinks).map(({ id, state, productTenantId }) => ({ id, state, product_tenant_id: productTenantId })),
+            { id: '01JMQCKLINK000000000000000', state: this.linkState, product_tenant_id: '*', display_name: 'Traduora' },
+          ],
+        });
       },
       entitlement: async (linkId, cached) => {
         this.record('entitlement', linkId, cached ? cached.seq : null);
@@ -249,6 +252,10 @@ export class FakeEverPlatform {
             this.tenantLinks[wholeId] = { id: wholeId, state: 'active', productTenantId: '*', orgId: code.orgId };
           }
           return { id: wholeId, orgId: code.orgId, orgHandle: code.handle, state: 'active', productTenantId: '*' };
+        }
+        // Ever Platform links no organization one by one while the installation is linked as a whole
+        if (this.linkState !== 'unlinked') {
+          throw new ProblemError(409, 'already_linked');
         }
         const existing = Object.values(this.tenantLinks).find(link => link.productTenantId === input.productTenantId);
         if (existing && existing.orgId !== code.orgId) {

@@ -11,6 +11,7 @@ import { EverConnectOrgLink } from '../src/entity/ever-connect-org-link.entity';
 import { Organization } from '../src/entity/organization.entity';
 import { EVER_CONNECT_CLIENT_FACTORY } from '../src/ever-connect/ever-connect-platform.client';
 import { EVER_CONNECT_AUTOSTART } from '../src/ever-connect/ever-connect-scheduler.service';
+import { EverConnectService } from '../src/ever-connect/ever-connect.service';
 import { EVER_CONNECT_SETTINGS, readEverConnectSettings } from '../src/ever-connect/ever-connect.settings';
 import { EVER_INSTANCE_SETTINGS } from '../src/ever-instance/ever-instance.settings';
 import { createOrganizationWithOwner, ensureMember } from '../src/services/organization/organization-membership';
@@ -20,7 +21,10 @@ import { createAndMigrateAppWith, signupTestUser, TestingUser } from './util';
 
 const OPERATOR_EMAIL = 'operator@traduora.test';
 
-/** The app with the fake platform, the organization links switch as given, and the operator connected. */
+/**
+ * The app with the fake platform, the organization links switch as given, and the operator connected. Ever Platform links
+ * organizations one by one only on an installation that is not linked as a whole, so the connect's own link is gone.
+ */
 async function connectedApp(platform: FakeEverPlatform, orgLinksEnabled: boolean) {
   const app = await createAndMigrateAppWith([
     { provide: EVER_CONNECT_AUTOSTART, useValue: false },
@@ -37,6 +41,8 @@ async function connectedApp(platform: FakeEverPlatform, orgLinksEnabled: boolean
     .set('Authorization', `Bearer ${operator.accessToken}`)
     .send({ code: 'EVC-TEST-0000-0001', displayName: 'Traduora cloud' })
     .expect(200);
+  platform.linkState = 'unlinked';
+  await app.get(EverConnectService).refreshSelf();
   platform.calls.length = 0;
   return app;
 }

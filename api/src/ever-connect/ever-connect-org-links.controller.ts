@@ -87,9 +87,14 @@ export class EverConnectOrgLinksController {
     status: HttpStatus.CONFLICT,
     description:
       '`not_connected`, `connection_pending_approval`, `already_linked`, `link_in_progress`, `linked_elsewhere`, `link_codes_unavailable`, ' +
-      '`org_links_unsupported` (Ever Platform links this installation only as a whole)',
+      '`org_links_unsupported` (Ever Platform links this installation only as a whole), `installation_linked` (the installation is ' +
+      'linked as a whole, so none of its organizations one by one), `org_links_refused` (Ever Platform links no organization of this ' +
+      'installation one by one)',
   })
-  @ApiResponse({ status: HttpStatus.UNPROCESSABLE_ENTITY, description: 'Ever Platform refused the code: `code_invalid`, `product_mismatch`' })
+  @ApiResponse({
+    status: HttpStatus.UNPROCESSABLE_ENTITY,
+    description: 'Ever Platform refused the code (`code_invalid`, `product_mismatch`) or the organization (`tenant_refused`)',
+  })
   @ApiResponse({ status: HttpStatus.TOO_MANY_REQUESTS, description: '`rate_limited`' })
   @ApiResponse({ status: HttpStatus.BAD_GATEWAY, description: '`platform_unavailable`: no link was stored here' })
   async link(@Req() req, @Param('organizationId') organizationId: string, @Body() body: EverConnectOrgLinkRequest) {

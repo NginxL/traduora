@@ -18,7 +18,7 @@ import { SnakeNamingStrategy } from '../utils/snake-naming-strategy';
 import { EverConnectAuditService } from './ever-connect-audit.service';
 import { EverConnectOrgLinksEnabledGuard } from './ever-connect-org-links.controller';
 import { EverConnectOrgLinksService, linkIdempotencyKey, ORG_LINK_CLAIM_STALE_MS } from './ever-connect-org-links.service';
-import { TenantLinkAnswer } from './ever-connect-platform.client';
+import { selfFromAnswer, TenantLinkAnswer } from './ever-connect-platform.client';
 import { EverConnectSchedulerService } from './ever-connect-scheduler.service';
 import { EverConnectService } from './ever-connect.service';
 import { EverConnectSettings } from './ever-connect.settings';
@@ -106,10 +106,18 @@ describeOnSqlite('EverConnectOrgLinksService', () => {
     return { connect, orgLinks, scheduler, audit };
   };
 
-  /** A connected installation; the calls of the connect itself are forgotten. */
-  const connected = async (settings: Partial<EverConnectSettings> = {}) => {
+  /**
+   * A connected installation; the calls of the connect itself are forgotten. Ever Platform links organizations one by one
+   * only on an installation that is not linked as a whole: its own link (`*`, made by the connect) is gone, unless
+   * `wholeLink` keeps it.
+   */
+  const connected = async (settings: Partial<EverConnectSettings> = {}, { wholeLink = false } = {}) => {
     const built = build(settings);
     await built.connect.connect('EVC-TEST-0000-0001', 'Our translations', 'user:operator');
+    if (!wholeLink) {
+      platform.linkState = 'unlinked';
+      await built.connect.refreshSelf();
+    }
     platform.calls.length = 0;
     return built;
   };
@@ -172,7 +180,7 @@ describeOnSqlite('EverConnectOrgLinksService', () => {
 
   it('waits for the approval of the installation before linking', async () => {
     platform.redeemStatus = 'pending_approval';
-    const { orgLinks } = await connected();
+    const { orgLinks } = await connected({}, { wholeLink: true });
     expect((await orgLinks.view(organization.id)).connectionStatus).toBe('pending_approval');
     expect(await refusal(orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1'))).toEqual({
       status: 409,
@@ -229,6 +237,36 @@ describeOnSqlite('EverConnectOrgLinksService', () => {
     expect(Object.keys(platform.tenantLinks)).toHaveLength(2);
   });
 
+  it("never takes an organization's link for the installation's own: state, documents and persons", async () => {
+    const { orgLinks, connect } = await connected();
+    await orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1');
+    await orgLinks.link(other.id, 'EVL-TEST-0000-0002', 'user:u1');
+    // Ever Platform lists both organizations' links (before the installation's own, which is gone)
+    await connect.refreshSelf();
+    await connect.refreshEntitlements();
+    const status = await connect.status();
+    expect(status.linkId).toBe(OWN_LINK);
+    expect(status.linkState).toBe('unlinked');
+    // Only the installation's document is read: no organization's link document stands for the installation
+    expect(platform.calls.filter(call => call.name === 'entitlement').map(call => call.args[0])).toEqual([null]);
+    // The installation's own link is its `*` link, wherever Ever Platform lists it; without one it has none
+    const orgLink = (id: string, tenant: string) => ({ id, state: 'active', product_tenant_id: tenant });
+    const both = [orgLink('L-A', organization.id), orgLink('L-B', other.id)];
+    expect(selfFromAnswer({ instance: { status: 'active' }, tenant_links: both }).link).toBeNull();
+    expect(selfFromAnswer({ instance: { status: 'active' }, tenant_links: [...both, orgLink('L-ALL', '*')] }).link).toMatchObject({ id: 'L-ALL' });
+    expect(selfFromAnswer({ instance: { status: 'active' }, tenant_links: [...both, orgLink('L-ALL', '*')] }).links).toHaveLength(3);
+  });
+
+  it('refuses a link while the installation is linked as a whole, and the code stays usable', async () => {
+    const { orgLinks, connect } = await connected({}, { wholeLink: true });
+    expect(await refusal(orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1'))).toEqual({ status: 409, code: 'installation_linked' });
+    expect(await row()).toMatchObject({ state: 'unlinked', tenantLinkId: null });
+    // The operator removed the whole-installation link in app.ever.co
+    platform.linkState = 'unlinked';
+    await connect.refreshSelf();
+    expect((await orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1')).link.state).toBe('active');
+  });
+
   it("answers Ever Platform's refusals with their code and leaves the organization free to try again", async () => {
     const { orgLinks } = await connected();
     expect(await refusal(orgLinks.link(organization.id, 'EVL-TEST-9999-9999', 'user:u1'))).toEqual({ status: 422, code: 'code_invalid' });
@@ -236,6 +274,12 @@ describeOnSqlite('EverConnectOrgLinksService', () => {
     expect(await refusal(orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1'))).toEqual({ status: 422, code: 'product_mismatch' });
     platform.linkProblem = { status: 409, code: 'already_linked' };
     expect(await refusal(orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1'))).toEqual({ status: 409, code: 'linked_elsewhere' });
+    // An installation whose organizations Ever Platform does not link one by one (it operates it, or provisioned on it)
+    platform.linkProblem = { status: 409, code: 'tenant_links_not_allowed' };
+    expect(await refusal(orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1'))).toEqual({ status: 409, code: 'org_links_refused' });
+    // The organization's id refused as a tenant
+    platform.linkProblem = { status: 422, code: 'validation_failed' };
+    expect(await refusal(orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1'))).toEqual({ status: 422, code: 'tenant_refused' });
     platform.linkProblem = { status: 429, code: 'rate_limited' };
     expect(await refusal(orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1'))).toEqual({ status: 429, code: 'rate_limited' });
     platform.linkProblem = { status: 404, code: 'not_found' };
@@ -272,7 +316,7 @@ describeOnSqlite('EverConnectOrgLinksService', () => {
   describe('an Ever Platform that links Ever Traduora only as a whole installation', () => {
     it("stores nothing and leaves the installation's own link alone", async () => {
       platform.wholeInstallationLinks = true;
-      const { orgLinks, connect } = await connected();
+      const { orgLinks, connect } = await connected({}, { wholeLink: true });
       expect(await refusal(orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1'))).toEqual({ status: 409, code: 'org_links_unsupported' });
       expect(platform.names()).not.toContain('removeTenantLink');
       expect((await orgLinks.view(organization.id)).link).toBeNull();

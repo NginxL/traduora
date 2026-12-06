@@ -36,6 +36,9 @@ export interface EverConnectOrgLinkView {
 
 const refuse = (status: HttpStatus, code: string, message: string) => new EverPlatformException(status, code, message);
 
+/** Whether the installation holds its whole-installation link (`*`), as Ever Platform last listed it. */
+const wholeLinkLive = (connection: EverConnectConnection) => !!connection.linkId && LINKED_STATES.includes(connection.linkState || '');
+
 /** Whether `current` is still the active connection a request started with (a reconnect has another key). */
 const sameConnection = (current: EverConnectConnection | null, started: EverConnectConnection) =>
   !!current && current.status === 'active' && current.kid === started.kid && current.registryInstanceId === started.registryInstanceId;
@@ -140,7 +143,7 @@ export class EverConnectOrgLinksService {
       );
     } catch (error) {
       await this.release(organizationId, claimToken);
-      throw await this.refused(error, 'org_link', connection.kid);
+      throw await this.refused(error, 'org_link', connection);
     }
     if (!answer || typeof answer.id !== 'string' || !LINK_ID.test(answer.id) || typeof answer.orgId !== 'string' || !answer.orgId) {
       await this.release(organizationId, claimToken);
@@ -437,11 +440,11 @@ export class EverConnectOrgLinksService {
   }
 
   /** How a failed call to Ever Platform is answered here (a revoked credential also ends the connection). */
-  private async refused(error: unknown, call: string, kid: string | null): Promise<EverPlatformException> {
+  private async refused(error: unknown, call: string, connection: EverConnectConnection): Promise<EverPlatformException> {
     if (error instanceof EverPlatformException) {
       return error;
     }
-    await this.connect.handleCallError(error, call, kid);
+    await this.connect.handleCallError(error, call, connection.kid);
     const problem = problemOf(error);
     if (!problem || problem.status >= 500) {
       return refuse(HttpStatus.BAD_GATEWAY, 'platform_unavailable', 'Ever Platform could not be reached; nothing was linked. Try again later');
@@ -464,16 +467,42 @@ export class EverConnectOrgLinksService {
       case 404:
         return refuse(HttpStatus.CONFLICT, 'link_codes_unavailable', 'Ever Platform does not take link codes at the address this installation uses');
       case 409:
-        return refuse(
-          HttpStatus.CONFLICT,
-          'linked_elsewhere',
-          'On Ever Platform this organization is already linked to another Ever organization: remove that link in app.ever.co first',
-        );
+        if (problem.code !== 'already_linked') {
+          // Ever Platform links no organization of this installation one by one (one it operates, or one with projects
+          // it provisioned)
+          return refuse(
+            HttpStatus.CONFLICT,
+            'org_links_refused',
+            'Ever Platform does not link the organizations of this installation one by one. Ask the operator of this installation',
+          );
+        }
+        // While the installation is linked as a whole (connected with a code bound to an Ever organization), Ever Platform
+        // links none of its organizations: that is the conflict then, not another Ever organization
+        return wholeLinkLive(connection)
+          ? refuse(
+              HttpStatus.CONFLICT,
+              'installation_linked',
+              'This installation is linked to an Ever organization as a whole, so its organizations cannot be linked one by one. Ask its operator',
+            )
+          : refuse(
+              HttpStatus.CONFLICT,
+              'linked_elsewhere',
+              'On Ever Platform this organization is already linked to another Ever organization: remove that link in app.ever.co first',
+            );
       case 429:
         return refuse(HttpStatus.TOO_MANY_REQUESTS, 'rate_limited', 'Too many wrong link codes from this installation: try again later');
       default:
-        return problem.code === 'product_mismatch'
-          ? refuse(HttpStatus.UNPROCESSABLE_ENTITY, 'product_mismatch', 'This link code was made for another product than Ever Traduora')
+        if (problem.code === 'product_mismatch') {
+          return refuse(HttpStatus.UNPROCESSABLE_ENTITY, 'product_mismatch', 'This link code was made for another product than Ever Traduora');
+        }
+        // A refused code is always `code_invalid` (one answer for every reason); another 422 refused the request itself,
+        // which carries nothing but the code and the organization's id
+        return problem.status === 422 && problem.code !== 'code_invalid' && problem.code !== 'code_expired'
+          ? refuse(
+              HttpStatus.UNPROCESSABLE_ENTITY,
+              'tenant_refused',
+              'Ever Platform did not accept this organization for a link, so nothing was linked. Ask the operator of this installation',
+            )
           : refuse(
               HttpStatus.UNPROCESSABLE_ENTITY,
               'code_invalid',

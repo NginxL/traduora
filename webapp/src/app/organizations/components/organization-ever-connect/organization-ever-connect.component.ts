@@ -26,6 +26,14 @@ const ERRORS: Record<string, string> = {
   org_links_unsupported:
     'Ever Platform links this installation only as a whole, not one organization at a time, so Traduora stored no link. If app.ever.co ' +
     'shows a new link of the whole installation, remove it there, and ask the operator of this installation.',
+  installation_linked:
+    'This installation is connected to an Ever organization as a whole, so Ever Platform does not connect its organizations one by one. ' +
+    'Ask the operator of this installation to have that link removed, or moved to one organization, on Ever Platform. Your link ' +
+    'code still works until it expires.',
+  org_links_refused:
+    'Ever Platform does not connect the organizations of this installation one by one (for example, an installation run by Ever, or ' +
+    'one with projects Ever Platform set up). Nothing was connected. Ask the operator of this installation.',
+  tenant_refused: 'Ever Platform did not accept this organization for a link, so nothing was connected. Ask the operator of this installation.',
   rate_limited: 'Too many attempts. Wait a minute, then try again.',
   platform_unavailable: 'Ever Platform could not be reached, or did not answer. Nothing was stored here; try again later.',
   not_linked: 'This organization is not connected.',

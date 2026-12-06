@@ -192,6 +192,28 @@ export function problemOf(error: unknown): { status: number; code: string } | nu
 
 const asString = (value: unknown): string | null => (typeof value === 'string' ? value : null);
 
+/** `GET /v1/instances/me` as far as Traduora reads it: the installation and every tenant link Ever Platform lists. */
+export interface InstanceSelfAnswer {
+  instance: unknown;
+  tenant_links: ReadonlyArray<{ id: string; state: string; product_tenant_id: string; display_name?: string | null }>;
+}
+
+/**
+ * What `self()` answers. The installation's own link is its whole-installation link (`*`) only: a provisioned project or
+ * a linked organization is the link of one tenant, so its entitlement document, its state and its persons are never
+ * taken for the installation's, whatever order Ever Platform lists the links in. With organizations linked one by one
+ * (and no `*` link), the installation has no link of its own.
+ */
+export function selfFromAnswer(answer: InstanceSelfAnswer): Awaited<ReturnType<EverConnectPlatformClient['self']>> {
+  const live = answer.tenant_links.filter(candidate => candidate.state !== 'unlinked');
+  const link = live.find(candidate => candidate.product_tenant_id === '*');
+  return {
+    status: asString((answer.instance as Record<string, unknown> | null)?.status) || 'active',
+    link: link ? { id: link.id, state: link.state, displayName: link.display_name ?? null } : null,
+    links: live.map(candidate => ({ id: candidate.id, state: candidate.state, productTenantId: candidate.product_tenant_id })),
+  };
+}
+
 /** The SDK client: the URL guard, the client assertion, the instance token and the document verifiers are the SDK's. */
 export const sdkPlatformClient: EverConnectClientFactory = options => {
   const client: EverPlatformClient = createEverPlatformClient({
@@ -277,16 +299,7 @@ export const sdkPlatformClient: EverConnectClientFactory = options => {
       });
     },
     async self() {
-      const self = await client.instances.self();
-      const live = self.tenant_links.filter(candidate => candidate.state !== 'unlinked');
-      // The installation's own link is the whole installation (`*`): a provisioned project or a linked organization is
-      // another tenant's link, never the installation's
-      const link = live.find(candidate => candidate.product_tenant_id === '*');
-      return {
-        status: asString((self.instance as Record<string, unknown>).status) || 'active',
-        link: link ? { id: link.id, state: link.state, displayName: link.display_name ?? null } : null,
-        links: live.map(candidate => ({ id: candidate.id, state: candidate.state, productTenantId: candidate.product_tenant_id })),
-      };
+      return selfFromAnswer(await client.instances.self());
     },
     async entitlement(linkId, cached) {
       const answer = linkId ? await client.instances.linkEntitlement(linkId, cached?.seq) : await client.instances.entitlement(cached?.seq);

@@ -174,6 +174,13 @@ describe('OrganizationEverConnectComponent', () => {
     expect(component.busy).toBe(false);
   });
 
+  it('names why Ever Platform does not link this organization by itself', () => {
+    const refusal = (status: number, code: string) => new HttpErrorResponse({ status, error: { error: { code } } });
+    expect(orgLinkErrorMessage(refusal(409, 'installation_linked'), 'link')).toContain('connected to an Ever organization as a whole');
+    expect(orgLinkErrorMessage(refusal(409, 'org_links_refused'), 'link')).toContain('does not connect the organizations of this installation');
+    expect(orgLinkErrorMessage(refusal(422, 'tenant_refused'), 'link')).toContain('did not accept this organization');
+  });
+
   it('names the refusal of a removal by Ever Platform', () => {
     const conflict = new HttpErrorResponse({ status: 409, error: { error: { code: 'forbidden' } } });
     expect(orgLinkErrorMessage(conflict, 'unlink')).toContain('did not remove the link');

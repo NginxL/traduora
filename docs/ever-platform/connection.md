@@ -175,6 +175,16 @@ shows Ever Traduora as in use for that organization. It is **off by default**: t
 `TR_EVER_CONNECT_ORG_LINKS_ENABLED=true` (exactly), and only with `TR_EVER_CONNECT_ENABLED=true`. The installation is
 connected and approved first (see [Connect](#connect)).
 
+Ever Platform links organizations one by one only on an installation that is **not linked as a whole**. A connect code
+bound to an Ever organization links the whole installation to it; while that link stands, every organization's link code
+answers `409 installation_linked` (the code stays usable). The operator connects with a code that is not bound to an
+organization, or has that link removed or moved to one organization on Ever Platform. Ever Platform also links no
+organization one by one on an installation it operates, or on one with projects it provisioned (`409 org_links_refused`).
+
+The installation's own link is only ever its whole-installation link: an organization's link never stands for the
+installation, so the installation's entitlement documents and its persons' links do not change with the organizations'
+links.
+
 1. In app.ever.co, an owner or admin of the Ever organization creates a link code (`EVL-XXXX-XXXX-XXXX`; it works once,
    for 15 minutes).
 2. In Traduora, an owner or admin of the organization opens **Organization settings**, pastes the code under **Connect to
@@ -208,8 +218,9 @@ here takes its link row with it; Ever Platform is not told, so remove that link 
 The panel acts on these answers: `400 code_invalid` (not a link code), `409` `not_connected`,
 `connection_pending_approval`, `connection_unusable`, `already_linked`, `link_in_progress`, `linked_elsewhere` (Ever
 Platform has the organization linked to another Ever organization), `link_codes_unavailable`, `org_links_unsupported` or
-`no_destination` (the Ever Platform address of this server cannot be used; the link stays),
-`422` `code_invalid` or `product_mismatch` (Ever Platform refused the code), `429 rate_limited` and
+`no_destination` (the Ever Platform address of this server cannot be used; the link stays), `installation_linked` or
+`org_links_refused` (see above), `422` `code_invalid` or `product_mismatch` (Ever Platform refused the code) or
+`tenant_refused` (Ever Platform refused the organization's id), `429 rate_limited` and
 `502 platform_unavailable` (nothing was stored here). A member of the organization, or anyone outside it, gets 404; a
 request without a signed-in user, or with an API client's token, gets 401. With the switch off every caller gets 404.
 The audit trail records `org_link.create`, `org_link.remove`, `org_link.state` and `org_link.refused`.
