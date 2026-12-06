@@ -2,7 +2,7 @@ import { HttpStatus, Inject, Injectable, Logger, NotFoundException } from '@nest
 import { InjectRepository } from '@nestjs/typeorm';
 import { codes } from '@ever-co/connect-sdk';
 import { createHash, randomUUID } from 'crypto';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { EverConnectConnection } from '../entity/ever-connect-connection.entity';
 import { EverConnectOrgLink, unlinkedOrgLink } from '../entity/ever-connect-org-link.entity';
 import { EverPlatformException } from '../errors';
@@ -302,6 +302,23 @@ export class EverConnectOrgLinksService {
     }
     this.logger.log(`ever_connect.org_link outcome=${affected ? 'unlinked' : 'ended_meanwhile'} remote=${remote}`);
     return this.view(organizationId);
+  }
+
+  /**
+   * On the scheduler's 6-hour round: the organizations' links follow Ever Platform's list again, so a tenant link event
+   * handled before a link was stored here, or a list that could not be read right after it, is caught up. Nothing is
+   * asked while no organization is linked, or with the switch off.
+   */
+  async reconcile(): Promise<void> {
+    if (!this.settings.orgLinksEnabled) return;
+    const connection = await this.connect.read();
+    if (!connection || connection.status !== 'active' || !connection.registryInstanceId) return;
+    const linked = await this.links.count({ where: { registryInstanceId: connection.registryInstanceId, state: In([...LINKED_STATES]) } });
+    if (!linked) return;
+    const self = await this.connect.refreshSelf();
+    if (self) {
+      await this.sync(self.links, self.registryInstanceId, self.readAt);
+    }
   }
 
   /**

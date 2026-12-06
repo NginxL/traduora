@@ -195,6 +195,10 @@ export class EverConnectSchedulerService implements OnModuleInit, OnModuleDestro
       }
       if (connection.status === 'active' && (!connection.nextEntitlementAt || connection.nextEntitlementAt <= now)) {
         await this.connect.refreshEntitlements().catch(() => undefined);
+        // The organizations' links follow Ever Platform's list on the same round (a missed tenant link event is caught up)
+        if (this.orgLinks) {
+          await this.orgLinks.reconcile().catch(error => this.connect.handleCallError(error, 'org_link_sync', connection.kid));
+        }
         await this.connections.update({ id: CONNECTION_ID, kid: connection.kid }, { nextEntitlementAt: now + ENTITLEMENT_MS });
       }
       const feedDue = this.settings.feedMode === 'longpoll' || now - this.lastFeedAt >= INTERVAL_FEED_MS;

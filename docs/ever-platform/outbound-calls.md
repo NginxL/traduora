@@ -29,7 +29,7 @@ installation, stops all of them.
 | Heartbeat | `POST /v1/instances/me/heartbeat` | Within 5 minutes of connecting, then daily | Version, module version, served product, the integrations denied by `TR_EVER_CONNECT_INTEGRATIONS_DENY` |
 | Entitlement documents | `GET /v1/instances/me/entitlement`, `GET /v1/instances/me/tenant-links/{link}/entitlement` | Every 6 hours, and after a feed event about them | Nothing (the last sequence number) |
 | Event feed | `GET /v1/instances/me/events`, `POST /v1/instances/me/events/ack` | Continuously (long poll) or every 15 minutes | The feed position |
-| Installation and link state | `GET /v1/instances/me` | After a feed event about the link, and once after an organization link is stored | Nothing |
+| Installation and link state | `GET /v1/instances/me` | After a feed event about the link, once after an organization link is stored, and every 6 hours while an organization is linked | Nothing |
 | Integration states | `GET /v1/instances/me/integrations` | After connecting, a consent event, or *Check again* | Nothing |
 | Consent link | `GET /v1/instances/me/consent-url` | The operator presses *Enable in app.ever.co* | The integration key |
 | Accept or switch off an integration | `POST /v1/instances/me/integrations/{key}/accept`, `PUT /v1/instances/me/integrations/{key}` | The operator presses *Accept*, *Decline* or *Switch off* | The integration key, the consent id, the answer |

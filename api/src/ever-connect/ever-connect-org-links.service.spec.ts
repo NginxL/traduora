@@ -544,6 +544,34 @@ describeOnSqlite('EverConnectOrgLinksService', () => {
       expect((await orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1')).link).toMatchObject({ state: 'active', everOrgId: ACME });
     });
 
+    it('catches a removal up on the 6-hour round when the read after the store failed', async () => {
+      const { orgLinks, connect, scheduler } = await connected();
+      const live = await connect.liveClient();
+      await whileRedeeming(connect, async answer => {
+        // Removed in app.ever.co: its tenant link event is handled before the store, and the read after the store fails
+        delete platform.tenantLinks[answer.id];
+        const listed = await connect.refreshSelf();
+        await orgLinks.sync(listed.links, listed.registryInstanceId, listed.readAt);
+        const self = live.client.self.bind(live.client);
+        live.client.self = async () => {
+          live.client.self = self;
+          throw new Error('connect ECONNREFUSED');
+        };
+      });
+      expect((await orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1')).link).toMatchObject({ state: 'active', everOrgId: ACME });
+      // Hours later, the scheduler's round is due
+      await dataSource.getRepository(EverConnectOrgLink).update({ organizationId: organization.id }, { updatedAt: Date.now() - 60000 });
+      await dataSource.getRepository(EverConnectConnection).update({ id: CONNECTION_ID }, { nextEntitlementAt: 0 });
+      await scheduler.tick();
+      expect(await row()).toMatchObject({ state: 'unlinked', tenantLinkId: null });
+    });
+
+    it('asks Ever Platform nothing on the round while no organization is linked', async () => {
+      const { orgLinks } = await connected();
+      await orgLinks.reconcile();
+      expect(platform.calls).toEqual([]);
+    });
+
     it('never ends the connection that replaced the one a delayed disconnect started with', async () => {
       const { orgLinks, connect } = await connected();
       await orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1');
