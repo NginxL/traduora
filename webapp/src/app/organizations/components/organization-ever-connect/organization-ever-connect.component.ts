@@ -28,6 +28,7 @@ const ERRORS: Record<string, string> = {
   rate_limited: 'Too many attempts. Wait a minute, then try again.',
   platform_unavailable: 'Ever Platform could not be reached. Nothing was changed; try again later.',
   not_linked: 'This organization is not connected.',
+  no_destination: 'The Ever Platform address of this server cannot be used, so the link stays. The operator of this installation fixes it.',
 };
 
 const GENERIC_ERROR = 'That did not work. Please try again.';

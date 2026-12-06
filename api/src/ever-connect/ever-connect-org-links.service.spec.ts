@@ -354,6 +354,17 @@ describeOnSqlite('EverConnectOrgLinksService', () => {
       expect(entry.detail).toMatch(/remote=gone$/);
     });
 
+    it('keeps the link when the Ever Platform address of this server cannot be used', async () => {
+      const { orgLinks } = await connected();
+      await orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1');
+      platform.calls.length = 0;
+      // The same database after a restart with an address that cannot be used
+      const restarted = build({ apiUrl: null }).orgLinks;
+      expect(await refusal(restarted.unlink(organization.id, 'user:u1'))).toEqual({ status: 409, code: 'no_destination' });
+      expect(platform.calls).toEqual([]);
+      expect((await orgLinks.view(organization.id)).link.state).toBe('active');
+    });
+
     it('refuses an organization that has no link', async () => {
       const { orgLinks } = await connected();
       expect(await refusal(orgLinks.unlink(organization.id, 'user:u1'))).toEqual({ status: 409, code: 'not_linked' });

@@ -78,7 +78,10 @@ export class EverConnectOrgLinksController {
   @Header('Cache-Control', 'no-store')
   @ApiOperation({ summary: "Remove the organization's link; Ever Platform is told first (owner, admin)" })
   @ApiResponse({ status: HttpStatus.OK, description: 'Removed' })
-  @ApiResponse({ status: HttpStatus.CONFLICT, description: '`not_linked`, or Ever Platform refused the removal (the link stays)' })
+  @ApiResponse({
+    status: HttpStatus.CONFLICT,
+    description: '`not_linked`, `connection_unusable`, `no_destination`, or Ever Platform refused the removal (the link stays)',
+  })
   @ApiResponse({ status: HttpStatus.BAD_GATEWAY, description: '`platform_unavailable`: the link stays' })
   async unlink(@Req() req, @Param('organizationId') organizationId: string) {
     return { data: await this.orgLinks.unlink(organizationId, actor(req)) };

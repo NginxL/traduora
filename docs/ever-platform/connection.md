@@ -200,7 +200,8 @@ is not told, so remove that link in app.ever.co.
 
 The panel acts on these answers: `400 code_invalid` (not a link code), `409` `not_connected`,
 `connection_pending_approval`, `connection_unusable`, `already_linked`, `link_in_progress`, `linked_elsewhere` (Ever
-Platform has the organization linked to another Ever organization), `link_codes_unavailable` or `org_links_unsupported`,
+Platform has the organization linked to another Ever organization), `link_codes_unavailable`, `org_links_unsupported` or
+`no_destination` (the Ever Platform address of this server cannot be used; the link stays),
 `422` `code_invalid` or `product_mismatch` (Ever Platform refused the code), `429 rate_limited` and
 `502 platform_unavailable` (nothing changed). A member, an API client or anyone else gets 404. The audit trail records
 `org_link.create`, `org_link.remove`, `org_link.state` and `org_link.refused`.

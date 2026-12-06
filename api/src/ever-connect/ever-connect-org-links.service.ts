@@ -190,6 +190,10 @@ export class EverConnectOrgLinksService {
         }
         throw error;
       });
+      if (!live && this.connect.isLive(connection)) {
+        // The Ever Platform address of this server cannot be used: Ever Platform cannot be told, so the link stays
+        throw refuse(HttpStatus.CONFLICT, 'no_destination', 'The Ever Platform address of this server cannot be used: the link stays');
+      }
       if (live) {
         try {
           await live.client.removeTenantLink(row.tenantLinkId);
