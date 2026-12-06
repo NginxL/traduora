@@ -257,6 +257,18 @@ describeOnSqlite('EverConnectOrgLinksService', () => {
     expect((await orgLinks.view(organization.id)).link).toBeNull();
   });
 
+  it('records the removal asked for when Ever Platform answers it with a revocation', async () => {
+    const { orgLinks, connect } = await connected();
+    await orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1');
+    const linkId = (await row()).tenantLinkId;
+    platform.revoked = true;
+    expect((await orgLinks.unlink(organization.id, 'user:u2')).link).toBeNull();
+    expect((await connect.status()).status).toBe('revoked');
+    expect(await row()).toMatchObject({ state: 'unlinked', tenantLinkId: null });
+    const entry = (await dataSource.getRepository(EverConnectAudit).find()).find(audit => audit.action === 'org_link.remove');
+    expect(entry).toMatchObject({ actorRef: 'user:u2', detail: `organization=${organization.id} link=${linkId} remote=revoked` });
+  });
+
   describe('an Ever Platform that links Ever Traduora only as a whole installation', () => {
     it("stores nothing and leaves the installation's own link alone", async () => {
       platform.wholeInstallationLinks = true;

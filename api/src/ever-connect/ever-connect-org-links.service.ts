@@ -259,9 +259,10 @@ export class EverConnectOrgLinksService {
       }
     }
     // Only the link that was read: one made again meanwhile stays. A link another request ended meanwhile was recorded by
-    // that request; this one is recorded too when it removed the link on Ever Platform
+    // that request; this one is recorded too when it removed the link on Ever Platform, or when the revocation it met
+    // ended the link
     const { affected } = await this.links.update({ organizationId, tenantLinkId: row.tenantLinkId }, unlinkedOrgLink(Date.now()));
-    if (affected || remote === 'done') {
+    if (affected || remote === 'done' || remote === 'revoked') {
       await this.audit.record('org_link.remove', actorRef, `organization=${organizationId} link=${row.tenantLinkId} remote=${remote}`);
     }
     this.logger.log(`ever_connect.org_link outcome=${affected ? 'unlinked' : 'ended_meanwhile'} remote=${remote}`);
