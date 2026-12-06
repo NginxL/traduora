@@ -8,9 +8,11 @@ import { EverConnectOrgLink, unlinkedOrgLink } from '../entity/ever-connect-org-
 import { EverPlatformException } from '../errors';
 import { EverInstanceKeyError } from '../ever-instance/key-wrap';
 import { isUniqueViolation } from '../services/ever-id-session.service';
+import { readCommittedTransaction } from '../utils/database-locks';
+import { DbType, isDbType } from '../utils/database-type-helper';
 import { EverConnectAuditService } from './ever-connect-audit.service';
 import { EverConnectPlatformClient, PlatformTenantLink, problemOf, TenantLinkAnswer } from './ever-connect-platform.client';
-import { EverConnectService } from './ever-connect.service';
+import { CONNECTION_ID, EverConnectService } from './ever-connect.service';
 import { EVER_CONNECT_SETTINGS, EverConnectSettings } from './ever-connect.settings';
 
 /** A redemption that holds an organization's row longer than this was interrupted (the process stopped): it is taken over. */
@@ -128,7 +130,7 @@ export class EverConnectOrgLinksService {
     }
     const live = await this.liveClient();
     const { connection, client } = live;
-    const claimToken = await this.claim(organizationId, connection.registryInstanceId);
+    const claimToken = await this.claim(organizationId, connection);
 
     let answer: TenantLinkAnswer;
     try {
@@ -185,8 +187,9 @@ export class EverConnectOrgLinksService {
         // The redemption that took over stored this same link
         return this.view(organizationId);
       }
-      // Not stored here, so not kept on Ever Platform either: the two sides agree
-      const removed = await removeQuietly(client, answer.id);
+      // A redemption still in progress may store this same link (the same code gets the same link): it is left to it. Once
+      // none is, the link is not stored here, so it is not kept on Ever Platform either: the two sides agree
+      const removed = current && current.state === 'linking' ? 'left_to_other' : await removeQuietly(client, answer.id);
       await this.audit.record('org_link.refused', actorRef, `organization=${organizationId} reason=claim_lost link=${removed}`);
       this.logger.warn(`ever_connect.org_link outcome=refused reason=claim_lost link=${removed}`);
       throw refuse(HttpStatus.CONFLICT, 'link_in_progress', 'Another link of this organization was being made; reload the page');
@@ -323,27 +326,40 @@ export class EverConnectOrgLinksService {
    * Takes the organization's row for one redemption at a time, across API processes: from no link, from a redemption
    * that was interrupted, or from a link of an earlier connection. Answers the claim token.
    */
-  private async claim(organizationId: string, registryInstanceId: string): Promise<string> {
+  private async claim(organizationId: string, started: EverConnectConnection): Promise<string> {
     const now = Date.now();
     const token = randomUUID();
-    await this.links
-      .createQueryBuilder()
-      .insert()
-      .into(EverConnectOrgLink)
-      .values({ organizationId, state: 'unlinked', updatedAt: now })
-      .orIgnore()
-      .execute();
-    const result = await this.links
-      .createQueryBuilder()
-      .update(EverConnectOrgLink)
-      .set({ state: 'linking', claimToken: token, updatedAt: now })
-      .where('organization_id = :organizationId', { organizationId })
-      .andWhere(
-        "(state = 'unlinked' OR (state = 'linking' AND updated_at < :stale) OR " +
-          "(state <> 'linking' AND (registry_instance_id IS NULL OR registry_instance_id <> :registryInstanceId)))",
-        { stale: now - ORG_LINK_CLAIM_STALE_MS, registryInstanceId },
-      )
-      .execute();
+    const registryInstanceId = started.registryInstanceId;
+    // Under the connection's row, locked for share: a disconnect or a revocation (which change that row and end every
+    // organization's link in one transaction) either commits first, and the claim sees the connection ended, or waits for
+    // the claim, and then ends it with the others. SQLite runs one write transaction at a time
+    const result = await readCommittedTransaction(this.links.manager, async manager => {
+      const current = await manager.findOne(EverConnectConnection, {
+        where: { id: CONNECTION_ID },
+        ...(isDbType(DbType.BETTER_SQLITE3) ? {} : { lock: { mode: 'pessimistic_read' as const } }),
+      });
+      if (!sameConnection(current, started)) {
+        throw refuse(HttpStatus.CONFLICT, 'not_connected', 'This installation was disconnected from Ever Platform meanwhile');
+      }
+      await manager
+        .createQueryBuilder()
+        .insert()
+        .into(EverConnectOrgLink)
+        .values({ organizationId, state: 'unlinked', updatedAt: now })
+        .orIgnore()
+        .execute();
+      return manager
+        .createQueryBuilder()
+        .update(EverConnectOrgLink)
+        .set({ state: 'linking', claimToken: token, updatedAt: now })
+        .where('organization_id = :organizationId', { organizationId })
+        .andWhere(
+          "(state = 'unlinked' OR (state = 'linking' AND updated_at < :stale) OR " +
+            "(state <> 'linking' AND (registry_instance_id IS NULL OR registry_instance_id <> :registryInstanceId)))",
+          { stale: now - ORG_LINK_CLAIM_STALE_MS, registryInstanceId },
+        )
+        .execute();
+    });
     if (!result.affected) {
       const row = await this.links.findOne({ where: { organizationId } });
       throw row && row.state === 'linking'

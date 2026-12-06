@@ -315,12 +315,13 @@ describeOnSqlite('EverConnectOrgLinksService', () => {
       };
     };
 
-    it('removes the link on Ever Platform when another redemption took the organization meanwhile', async () => {
+    it('removes the link on Ever Platform when another redemption took the organization meanwhile and stored none', async () => {
       const { orgLinks, connect } = await connected();
+      // The other redemption took the claim over and ended without a link
       await whileRedeeming(connect, () =>
         dataSource
           .getRepository(EverConnectOrgLink)
-          .update({ organizationId: organization.id }, { claimToken: 'another-request', updatedAt: Date.now() }),
+          .update({ organizationId: organization.id }, { state: 'unlinked', claimToken: null, updatedAt: Date.now() }),
       );
       expect(await refusal(orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1'))).toEqual({ status: 409, code: 'link_in_progress' });
       // Not stored here, so not kept there either
@@ -328,6 +329,31 @@ describeOnSqlite('EverConnectOrgLinksService', () => {
       expect(platform.tenantLinks).toEqual({});
       const entry = (await dataSource.getRepository(EverConnectAudit).find()).find(audit => audit.action === 'org_link.refused');
       expect(entry.detail).toBe(`organization=${organization.id} reason=claim_lost link=removed`);
+    });
+
+    it('leaves the link to another redemption still in progress, which may store it', async () => {
+      const { orgLinks, connect } = await connected();
+      let made: TenantLinkAnswer;
+      await whileRedeeming(connect, answer => {
+        made = answer;
+        return dataSource
+          .getRepository(EverConnectOrgLink)
+          .update({ organizationId: organization.id }, { claimToken: 'another-request', updatedAt: Date.now() });
+      });
+      expect(await refusal(orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1'))).toEqual({ status: 409, code: 'link_in_progress' });
+      // Nothing removed while the other one may still store this link
+      expect(platform.names()).not.toContain('removeTenantLink');
+      const entry = (await dataSource.getRepository(EverConnectAudit).find()).find(audit => audit.action === 'org_link.refused');
+      expect(entry.detail).toBe(`organization=${organization.id} reason=claim_lost link=left_to_other`);
+      // The other one (the same code gets the same link) stores it: both sides have it
+      await dataSource
+        .getRepository(EverConnectOrgLink)
+        .update(
+          { organizationId: organization.id, claimToken: 'another-request' },
+          { state: 'active', claimToken: null, tenantLinkId: made.id, everOrgId: made.orgId, registryInstanceId: REGISTRY_ID, updatedAt: Date.now() },
+        );
+      expect((await orgLinks.view(organization.id)).link).toMatchObject({ state: 'active', everOrgId: ACME });
+      expect(Object.keys(platform.tenantLinks)).toEqual([made.id]);
     });
 
     it('answers the link another redemption stored meanwhile', async () => {
@@ -347,6 +373,18 @@ describeOnSqlite('EverConnectOrgLinksService', () => {
       );
       expect((await orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1')).link).toMatchObject({ state: 'active', everOrgId: ACME });
       expect(platform.names()).not.toContain('removeTenantLink');
+    });
+
+    it('admits no redemption once the connection it started with ended', async () => {
+      const { orgLinks, connect } = await connected();
+      const live = await connect.liveClient();
+      await connect.disconnect('user:operator');
+      platform.calls.length = 0;
+      // The connection as another API process read it, just before the disconnect
+      jest.spyOn(connect, 'liveClient').mockResolvedValueOnce(live);
+      expect(await refusal(orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1'))).toEqual({ status: 409, code: 'not_connected' });
+      expect(linkCalls()).toEqual([]);
+      expect(await row()).toBeNull();
     });
 
     it('ends with a disconnect made meanwhile', async () => {
