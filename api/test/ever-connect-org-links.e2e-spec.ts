@@ -64,8 +64,11 @@ describe('Ever Platform organization links, switched on (e2e)', () => {
     outsider = await signupTestUser(app, 'outsider@traduora.test');
     const manager = app.get(Connection).manager;
     organization = (await createOrganizationWithOwner(manager, { name: 'Acme Translations', ownerId: owner.id })).organization;
-    await ensureMember(manager, organization.id, admin.id, OrganizationRole.Admin);
-    await ensureMember(manager, organization.id, member.id, OrganizationRole.Member);
+    // In a transaction, as the app adds members: the organization's lock needs one on PostgreSQL and MySQL
+    await manager.transaction(async tx => {
+      await ensureMember(tx, organization.id, admin.id, OrganizationRole.Admin);
+      await ensureMember(tx, organization.id, member.id, OrganizationRole.Member);
+    });
   });
 
   afterAll(async () => {
