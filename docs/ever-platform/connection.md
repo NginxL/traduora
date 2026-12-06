@@ -215,8 +215,8 @@ just as the installation is disconnected answers `409 not_connected` and keeps n
 Platform cannot be reached, or its answer is lost, the link stays here (`502 platform_unavailable`), although Ever
 Platform may have removed it meanwhile: the next tenant link event of the feed, or **Disconnect** again (a link Ever
 Platform no longer has counts as removed), brings the two sides together. A link removed, suspended or orphaned in
-app.ever.co shows as such after the next tenant link event of the feed, and at the latest on the 6-hour round of the
-background calls (which reads Ever Platform's list while an organization is linked). Disconnecting the installation, or Ever Platform
+app.ever.co shows as such after the next tenant link event of the feed, or else after the next successful round of the
+background calls, normally every 6 hours (it reads Ever Platform's list while an organization is linked). Disconnecting the installation, or Ever Platform
 revoking it, ends the link of every organization: the rows stay, as `unlinked` with no link id. An organization deleted
 here takes its link row with it; Ever Platform is not told, so remove that link in app.ever.co.
 
