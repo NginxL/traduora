@@ -2,10 +2,11 @@ import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { CONSTANTS, codes, entitlementStatus, INTEGRATIONS, signCompactJws } from '@ever-co/connect-sdk';
 import { createHash, randomInt, randomUUID } from 'crypto';
-import { IsNull, Repository } from 'typeorm';
+import { EntityManager, IsNull, Repository } from 'typeorm';
 import { isUniqueViolation } from '../services/ever-id-session.service';
 import { EverConnectConnection } from '../entity/ever-connect-connection.entity';
 import { EverConnectIntegration } from '../entity/ever-connect-integration.entity';
+import { EverConnectOrgLink, unlinkedOrgLink } from '../entity/ever-connect-org-link.entity';
 import { EverConnectPersonLink } from '../entity/ever-connect-person-link.entity';
 import { EverPlatformException } from '../errors';
 import { EverInstanceService } from '../ever-instance/ever-instance.service';
@@ -17,6 +18,7 @@ import {
   EverConnectClientFactory,
   EverConnectPlatformClient,
   generateConnectKey,
+  PlatformTenantLink,
   problemOf,
   StoredEntitlement,
 } from './ever-connect-platform.client';
@@ -69,6 +71,10 @@ export interface EverConnectIntegrationView {
 }
 
 const conflict = (code: string, message: string) => new EverPlatformException(HttpStatus.CONFLICT, code, message);
+
+/** Every organization's link ends with the connection (Ever Platform ends them with it): the rows stay, with no link. */
+const endOrgLinks = (manager: EntityManager) =>
+  manager.createQueryBuilder().update(EverConnectOrgLink).set(unlinkedOrgLink(Date.now())).where("state <> 'unlinked'").execute();
 
 const parseJson = <T>(text: string | null, fallback: T): T => {
   if (!text) return fallback;
@@ -371,11 +377,12 @@ export class EverConnectService {
     connection.nextEntitlementAt = null;
     connection.updatedAt = Date.now();
     this.cachedClient = null;
-    // The connection, its integration states and its person links end together
+    // The connection, its integration states, its person links and the organizations' links end together
     await this.connections.manager.transaction(async manager => {
       await manager.save(connection);
       await manager.createQueryBuilder().delete().from(EverConnectIntegration).execute();
       await manager.createQueryBuilder().delete().from(EverConnectPersonLink).execute();
+      await endOrgLinks(manager);
     });
     await this.audit.record('instance.disconnect', actorRef, `remote=${remote}`);
     this.logger.log(`ever_connect.disconnect remote=${remote}`);
@@ -400,6 +407,7 @@ export class EverConnectService {
       if (!affected) return false;
       await manager.createQueryBuilder().delete().from(EverConnectIntegration).execute();
       await manager.createQueryBuilder().delete().from(EverConnectPersonLink).execute();
+      await endOrgLinks(manager);
       return true;
     });
     if (!ended) return;
@@ -490,16 +498,17 @@ export class EverConnectService {
   /**
    * Reads the installation's own state and its link again: while waiting for approval (every minute), and after a feed
    * event about the link. An approval starts the documents and the integrations; a removed link drops its document.
+   * Answers every tenant link Ever Platform listed (for the organizations' links), or `null` when nothing was read.
    */
-  async refreshSelf(): Promise<void> {
+  async refreshSelf(): Promise<{ links: PlatformTenantLink[]; registryInstanceId: string | null } | null> {
     const live = await this.liveClient();
-    if (!live) return;
+    if (!live) return null;
     const { connection, client } = live;
     const self = await client.self();
     if (self.status === 'revoked' || self.status === 'disconnected') {
       // An answer read for a connection that was replaced meanwhile never ends the new one
       await this.endedByPlatform(self.status, 'state', connection.kid);
-      return;
+      return null;
     }
     const status = self.status === 'active' || self.status === 'pending_approval' ? self.status : connection.status;
     const linkId = self.link ? self.link.id : connection.linkId;
@@ -523,6 +532,7 @@ export class EverConnectService {
       await this.refreshEntitlements('system').catch(() => undefined);
       await this.refreshIntegrations().catch(() => undefined);
     }
+    return { links: self.links || [], registryInstanceId: connection.registryInstanceId };
   }
 
   /**

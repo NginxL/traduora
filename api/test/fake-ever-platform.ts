@@ -7,6 +7,7 @@ import {
   PersonLinkReport,
   PersonRequestAnswer,
   PlatformEvent,
+  PlatformTenantLink,
   PlatformIntegrationState,
   ProvisionComplete,
   StoredEntitlement,
@@ -58,6 +59,32 @@ export class FakeEverPlatform {
   completions: Record<string, ProvisionComplete> = {};
   /** When set, the next completion fails with this problem (then the setting clears). */
   completeProblem: { status: number; code: string } | null = null;
+  /** The link codes the fake accepts, and the Ever Platform organization each one belongs to. */
+  linkCodes: Record<string, { orgId: string; handle: string }> = {
+    'EVL-TEST-0000-0001': { orgId: '01JMQCK0RG000000000000000B', handle: 'acme' },
+    'EVL-TEST-0000-0002': { orgId: '01JMQCK0RG000000000000000C', handle: 'globex' },
+  };
+  /**
+   * The tenant links the fake made from link codes, by link id. The installation's own link (`*`, made by the redeem)
+   * is `linkState` above.
+   */
+  tenantLinks: Record<string, PlatformTenantLink & { orgId: string }> = {};
+  /**
+   * As an Ever Platform whose catalog still says Traduora is one tenant per installation: a link code links the whole
+   * installation (`*`), the one the redeem made when it is live, else a new one.
+   */
+  wholeInstallationLinks = false;
+  /** When set, the next link-code redemption or removal fails with this problem (then the setting clears). */
+  linkProblem: { status: number; code: string } | null = null;
+  private linkSeq = 0;
+
+  private linkFailure(): void {
+    if (this.linkProblem) {
+      const problem = this.linkProblem;
+      this.linkProblem = null;
+      throw new ProblemError(problem.status, problem.code);
+    }
+  }
 
   private record(name: string, ...args: unknown[]): void {
     this.calls.push({ name, args });
@@ -136,7 +163,13 @@ export class FakeEverPlatform {
       heartbeat: async body => this.record('heartbeat', body),
       self: async () => {
         this.record('self');
-        return { status: this.instanceStatus, link: { id: '01JMQCKLINK000000000000000', state: this.linkState, displayName: 'Traduora' } };
+        const own = { id: '01JMQCKLINK000000000000000', state: this.linkState, displayName: 'Traduora' };
+        const others = Object.values(this.tenantLinks).map(({ id, state, productTenantId }) => ({ id, state, productTenantId }));
+        return {
+          status: this.instanceStatus,
+          link: own,
+          links: [...(this.linkState === 'unlinked' ? [] : [{ id: own.id, state: own.state, productTenantId: '*' }]), ...others],
+        };
       },
       entitlement: async (linkId, cached) => {
         this.record('entitlement', linkId, cached ? cached.seq : null);
@@ -201,6 +234,37 @@ export class FakeEverPlatform {
         }
         const x = (this.intentKeys.publicKey.export({ format: 'jwk' }) as { x: string }).x;
         return { x, issuer: this.issuer };
+      },
+      createTenantLink: async (input, idempotencyKey) => {
+        this.record('createTenantLink', { ...input }, idempotencyKey);
+        this.linkFailure();
+        const code = this.linkCodes[input.code];
+        if (!code) {
+          throw new ProblemError(422, 'code_invalid');
+        }
+        if (this.wholeInstallationLinks) {
+          const ownLive = this.linkState !== 'unlinked';
+          const wholeId = ownLive ? '01JMQCKLINK000000000000000' : `01JMQCKLINKWHOLE${String(++this.linkSeq).padStart(10, '0')}`;
+          if (!ownLive) {
+            this.tenantLinks[wholeId] = { id: wholeId, state: 'active', productTenantId: '*', orgId: code.orgId };
+          }
+          return { id: wholeId, orgId: code.orgId, orgHandle: code.handle, state: 'active', productTenantId: '*' };
+        }
+        const existing = Object.values(this.tenantLinks).find(link => link.productTenantId === input.productTenantId);
+        if (existing && existing.orgId !== code.orgId) {
+          throw new ProblemError(409, 'already_linked');
+        }
+        const id = existing ? existing.id : `01JMQCKLINKORG${String(++this.linkSeq).padStart(12, '0')}`;
+        this.tenantLinks[id] = { id, state: 'active', productTenantId: input.productTenantId, orgId: code.orgId };
+        return { id, orgId: code.orgId, orgHandle: code.handle, state: 'active', productTenantId: input.productTenantId };
+      },
+      removeTenantLink: async linkId => {
+        this.record('removeTenantLink', linkId);
+        this.linkFailure();
+        if (!this.tenantLinks[linkId]) {
+          throw new ProblemError(404, 'not_found');
+        }
+        delete this.tenantLinks[linkId];
       },
       completeProvisionIntent: async (jti, body) => {
         this.record('completeProvisionIntent', jti, { ...body });

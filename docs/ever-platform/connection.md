@@ -168,10 +168,53 @@ answer Ever Platform no longer takes (the intent expired or was withdrawn there)
 answer is kept with the intent id, the project and user ids, and the organization id only (no e-mail, no name of a
 person), and the audit trail records `provision.created` or `provision.refused`.
 
+## Organization links
+
+An owner or admin of a Traduora organization can connect it to their organization on Ever Platform, so that app.ever.co
+shows Ever Traduora as in use for that organization. It is **off by default**: the routes below answer 404 unless
+`TR_EVER_CONNECT_ORG_LINKS_ENABLED=true` (exactly), and only with `TR_EVER_CONNECT_ENABLED=true`. The installation is
+connected and approved first (see [Connect](#connect)).
+
+1. In app.ever.co, an owner or admin of the Ever organization creates a link code (`EVL-XXXX-XXXX-XXXX`; it works once,
+   for 15 minutes).
+2. In Traduora, an owner or admin of the organization opens **Organization settings**, pastes the code under **Connect to
+   Ever Platform** and presses **Connect** (`POST /api/v1/organizations/<id>/ever-connect/link {code}`). A text that is
+   not a link code is refused before any call. Traduora redeems it with
+   `POST /v1/instances/me/tenant-links {link_code, product: traduora, product_tenant_id: <organization id>}`, signed like
+   every call of the connection, with an idempotency key derived from the connection, the organization and the code. No
+   name, no member and no e-mail is sent: a personal organization is named after its person.
+3. Traduora keeps the ids of the link only: the tenant link, the Ever organization and its handle, the Registry id of the
+   connection, who made it (a user id) and when. The code is never stored or logged.
+
+Ever Platform issues no credential for a link: every call, for every organization, is signed with the installation's
+connection key, which is stored encrypted with a key derived from `TR_SECRET`. So the link row holds nothing secret; like
+a provisioning answer, it is bound to the connection that made it by its Registry id, and a link of an earlier connection
+does not count.
+
+One organization has at most one link. **Disconnect** on the same panel tells Ever Platform first
+(`DELETE /v1/instances/me/tenant-links/<link>`); when Ever Platform cannot be reached the link stays, so the two sides
+never disagree, and a link Ever Platform no longer has counts as removed. A link removed, suspended or orphaned in
+app.ever.co shows as such after the next tenant link event of the feed. Disconnecting the installation, or Ever Platform
+revoking it, ends the link of every organization. An organization deleted here takes its link row with it; Ever Platform
+is not told, so remove that link in app.ever.co.
+
+The panel acts on these answers: `400 code_invalid` (not a link code), `409` `not_connected`,
+`connection_pending_approval`, `connection_unusable`, `already_linked`, `link_in_progress`, `linked_elsewhere` (Ever
+Platform has the organization linked to another Ever organization), `link_codes_unavailable` or `org_links_unsupported`,
+`422` `code_invalid` or `product_mismatch` (Ever Platform refused the code), `429 rate_limited` and
+`502 platform_unavailable` (nothing changed). A member, an API client or anyone else gets 404. The audit trail records
+`org_link.create`, `org_link.remove`, `org_link.state` and `org_link.refused`.
+
+**It needs an Ever Platform that links one Traduora organization.** Ever Platform's catalog lists Traduora as one tenant
+per installation, and an Ever Platform that links a redeemed link code to the whole installation (`*`) instead of the
+organization gets no link stored here: Traduora removes a whole-installation link the redemption made (never the one the
+installation was connected with), records `org_link.refused` and answers `409 org_links_unsupported`. Keep the switch off
+until Ever Platform links Traduora organizations one at a time.
+
 ## Disconnect
 
 **Disconnect** tells Ever Platform the installation leaves your organization, then deletes the connection key, the
-entitlement documents, the integration states and the person links here. When Ever Platform cannot be reached, the connection ends here
+entitlement documents, the integration states, the person links and the organization links here. When Ever Platform cannot be reached, the connection ends here
 anyway. The anonymous usage statistics are not affected. If Ever Platform revokes the installation, Traduora stops every
 call and the page asks for a new code.
 
@@ -193,6 +236,7 @@ the newest rows were removed. The page lists the latest changes.
 | `TR_EVER_CONNECT_PROVISION_ENABLED` | off | `true` lets app.ever.co hand off project creation (see [Provisioning](#provisioning-from-appeverco)) |
 | `TR_EVER_CONNECT_PERSON_EXPORT_ENABLED` | off | `true` answers a person's export request with an export the account downloads here (needs the installation's https address reported, **Installation address**) |
 | `TR_EVER_CONNECT_PERSON_DELETION_ENABLED` | off | `true` deletes the accounts a person's deletion request matches, unless one is kept |
+| `TR_EVER_CONNECT_ORG_LINKS_ENABLED` | off | `true` lets an organization's owner or admin connect it to an organization on Ever Platform with a link code (see [Organization links](#organization-links)) |
 | `TR_EVER_PLATFORM_API_URL` | `https://api.ever.co` | The Ever Platform API |
 | `TR_EVER_INSTALL_SOURCE` | `self-hosted` | How this installation was set up, as the operator declares it |
 | `TR_EVER_ADMIN_EMAILS` | `TR_ADMIN_EMAIL` | The operators (comma-separated e-mails) |

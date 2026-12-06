@@ -4,6 +4,7 @@ import { randomUUID } from 'crypto';
 import { IsNull, Repository } from 'typeorm';
 import { EverConnectConnection } from '../entity/ever-connect-connection.entity';
 import { EverConnectManagedService } from './ever-connect-managed.service';
+import { EverConnectOrgLinksService } from './ever-connect-org-links.service';
 import { EverConnectPersonService } from './ever-connect-person.service';
 import { EverConnectProvisionService } from './ever-connect-provision.service';
 import { problemOf } from './ever-connect-platform.client';
@@ -53,6 +54,7 @@ export class EverConnectSchedulerService implements OnModuleInit, OnModuleDestro
     @Optional() private readonly person?: EverConnectPersonService,
     @Optional() private readonly managed?: EverConnectManagedService,
     @Optional() private readonly provision?: EverConnectProvisionService,
+    @Optional() private readonly orgLinks?: EverConnectOrgLinksService,
   ) {}
 
   onModuleInit(): void {
@@ -337,7 +339,11 @@ export class EverConnectSchedulerService implements OnModuleInit, OnModuleDestro
       return;
     }
     if (has('ever.registry.tenant_link')) {
-      await this.connect.refreshSelf();
+      const self = await this.connect.refreshSelf();
+      // A link of an organization removed in app.ever.co (or suspended, orphaned) is shown as Ever Platform has it
+      if (self && this.orgLinks) {
+        await this.orgLinks.sync(self.links, self.registryInstanceId);
+      }
     }
     if (has('ever.consent')) {
       await this.connect.refreshIntegrations();

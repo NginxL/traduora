@@ -1,0 +1,397 @@
+import { HttpStatus, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { codes } from '@ever-co/connect-sdk';
+import { createHash, randomUUID } from 'crypto';
+import { Repository } from 'typeorm';
+import { EverConnectConnection } from '../entity/ever-connect-connection.entity';
+import { EverConnectOrgLink, unlinkedOrgLink } from '../entity/ever-connect-org-link.entity';
+import { EverPlatformException } from '../errors';
+import { EverInstanceKeyError } from '../ever-instance/key-wrap';
+import { isUniqueViolation } from '../services/ever-id-session.service';
+import { EverConnectAuditService } from './ever-connect-audit.service';
+import { EverConnectPlatformClient, PlatformTenantLink, problemOf, TenantLinkAnswer } from './ever-connect-platform.client';
+import { EverConnectService } from './ever-connect.service';
+import { EVER_CONNECT_SETTINGS, EverConnectSettings } from './ever-connect.settings';
+
+/** A redemption that holds an organization's row longer than this was interrupted (the process stopped): it is taken over. */
+export const ORG_LINK_CLAIM_STALE_MS = 2 * 60 * 1000;
+
+/** The states of a link that exists on Ever Platform. */
+const LINKED_STATES: ReadonlyArray<string> = ['active', 'suspended', 'orphaned'];
+
+/** A tenant link id as the column holds it (Ever Platform issues ULIDs). */
+const LINK_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** What the organization's settings page shows. Never a code, a key or a document. */
+export interface EverConnectOrgLinkView {
+  /** Whether the installation is connected to Ever Platform and approved: only then can an organization link. */
+  connected: boolean;
+  /** The installation's connection: `active`, `pending_approval`, `not_connected`, `disconnected` or `revoked`. */
+  connectionStatus: string;
+  /** The organization's link, or `null` when it has none. */
+  link: { state: string; everOrgId: string | null; everOrgHandle: string | null; linkedAt: number | null } | null;
+}
+
+const refuse = (status: HttpStatus, code: string, message: string) => new EverPlatformException(status, code, message);
+
+/**
+ * The idempotency key of a redemption: the same code for the same organization under the same connection is one request,
+ * so a retry after a lost answer gets the same link. The code itself is never stored.
+ */
+export function linkIdempotencyKey(registryInstanceId: string, organizationId: string, code: string): string {
+  return createHash('sha256').update(`org-link|${registryInstanceId}|${organizationId}|${code}`).digest('hex');
+}
+
+/**
+ * Links of Traduora organizations to Ever Platform organizations, made with a link code (`EVL-XXXX-XXXX-XXXX`) that an
+ * owner or admin of the Ever organization creates in app.ever.co and an owner or admin of the Traduora organization
+ * pastes in the organization's settings. The connected installation redeems it
+ * (`POST /v1/instances/me/tenant-links {link_code, product: traduora, product_tenant_id: <organization id>}`): no name,
+ * no member, no e-mail. Ever Platform then shows Ever Traduora as in use for that organization.
+ *
+ * One Traduora organization has at most one link. Removing it tells Ever Platform first; when Ever Platform cannot be
+ * reached the link stays, so the two sides never disagree. A link removed in app.ever.co ends here at the next tenant
+ * link event of the feed; a disconnect or a revocation ends every link.
+ *
+ * Answers 404 unless `TR_EVER_CONNECT_ORG_LINKS_ENABLED=true` (and the connection module is loaded).
+ */
+@Injectable()
+export class EverConnectOrgLinksService {
+  private readonly logger = new Logger('EverConnectOrgLinks');
+
+  constructor(
+    @InjectRepository(EverConnectOrgLink) private readonly links: Repository<EverConnectOrgLink>,
+    @Inject(EVER_CONNECT_SETTINGS) private readonly settings: EverConnectSettings,
+    private readonly connect: EverConnectService,
+    private readonly audit: EverConnectAuditService,
+  ) {}
+
+  /** The routes exist only with `TR_EVER_CONNECT_ORG_LINKS_ENABLED=true`: 404 otherwise, for everyone. */
+  ensureEnabled(): void {
+    if (!this.settings.orgLinksEnabled) {
+      throw new NotFoundException();
+    }
+  }
+
+  /** The organization's link and whether the installation can make one. */
+  async view(organizationId: string): Promise<EverConnectOrgLinkView> {
+    const [connection, row] = await Promise.all([this.connect.read(), this.links.findOne({ where: { organizationId } })]);
+    return {
+      connected: !!connection && connection.status === 'active' && this.settings.apiUrl !== null,
+      connectionStatus: connection && connection.status !== 'connecting' ? connection.status : 'not_connected',
+      link: this.shown(row, connection ? connection.registryInstanceId : null, Date.now()),
+    };
+  }
+
+  private shown(row: EverConnectOrgLink | null, registryInstanceId: string | null, now: number): EverConnectOrgLinkView['link'] {
+    if (!row) {
+      return null;
+    }
+    if (row.state === 'linking') {
+      return row.updatedAt > now - ORG_LINK_CLAIM_STALE_MS ? { state: 'linking', everOrgId: null, everOrgHandle: null, linkedAt: null } : null;
+    }
+    // A link of an earlier connection is not a link: Ever Platform ended it with that connection
+    if (!LINKED_STATES.includes(row.state) || !registryInstanceId || row.registryInstanceId !== registryInstanceId) {
+      return null;
+    }
+    return { state: row.state, everOrgId: row.everOrgId, everOrgHandle: row.everOrgHandle, linkedAt: row.linkedAt };
+  }
+
+  /**
+   * Links the organization with a link code. A code that is not one, an installation that is not connected (or waits for
+   * approval) and an organization that has a link are refused before any call. Ever Platform's refusals keep their code.
+   */
+  async link(organizationId: string, rawCode: unknown, actorRef: string): Promise<EverConnectOrgLinkView> {
+    const code = typeof rawCode === 'string' ? codes.normalize(rawCode) : null;
+    if (!code || !codes.isLinkCode(code)) {
+      throw refuse(HttpStatus.BAD_REQUEST, 'code_invalid', 'This is not a link code (EVL-XXXX-XXXX-XXXX)');
+    }
+    const live = await this.liveClient();
+    const { connection, client } = live;
+    const claimToken = await this.claim(organizationId, connection.registryInstanceId);
+
+    let answer: TenantLinkAnswer;
+    try {
+      answer = await client.createTenantLink(
+        { code, productTenantId: organizationId },
+        linkIdempotencyKey(connection.registryInstanceId, organizationId, code),
+      );
+    } catch (error) {
+      await this.release(organizationId, claimToken);
+      throw await this.refused(error, 'org_link', connection.kid);
+    }
+    if (!answer || typeof answer.id !== 'string' || !LINK_ID.test(answer.id) || typeof answer.orgId !== 'string' || !answer.orgId) {
+      await this.release(organizationId, claimToken);
+      this.logger.warn('ever_connect.org_link outcome=failed reason=answer_without_ids');
+      throw refuse(HttpStatus.BAD_GATEWAY, 'platform_unavailable', 'Ever Platform answered without the link; nothing was linked. Try again later');
+    }
+    if (answer.productTenantId !== organizationId) {
+      await this.release(organizationId, claimToken);
+      await this.refuseWholeInstallation(client, answer, connection.linkId, organizationId, actorRef);
+    }
+
+    const now = Date.now();
+    const state = LINKED_STATES.includes(answer.state) ? answer.state : 'active';
+    let affected: number | undefined;
+    try {
+      ({ affected } = await this.links.update(
+        { organizationId, claimToken },
+        {
+          state,
+          claimToken: null,
+          tenantLinkId: answer.id,
+          everOrgId: answer.orgId.slice(0, 64),
+          everOrgHandle: answer.orgHandle ? answer.orgHandle.slice(0, 64) : null,
+          registryInstanceId: connection.registryInstanceId,
+          linkedBy: actorRef.slice(0, 64),
+          linkedAt: now,
+          updatedAt: now,
+        },
+      ));
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error;
+      // Another organization holds this tenant link here (a link of an earlier connection that was never cleared)
+      await this.release(organizationId, claimToken);
+      throw refuse(HttpStatus.CONFLICT, 'already_linked', 'This link is held by another organization of this installation');
+    }
+    if (!affected) {
+      // The claim went meanwhile: a disconnect ended every link, or another redemption took over an interrupted one
+      const current = await this.connect.read();
+      throw current && current.status === 'active' && current.registryInstanceId === connection.registryInstanceId
+        ? refuse(HttpStatus.CONFLICT, 'link_in_progress', 'Another link of this organization was being made; reload the page')
+        : refuse(HttpStatus.CONFLICT, 'not_connected', 'This installation was disconnected from Ever Platform meanwhile');
+    }
+    await this.audit.record('org_link.create', actorRef, `organization=${organizationId} link=${answer.id}`);
+    this.logger.log(`ever_connect.org_link outcome=linked state=${state}`);
+    return this.view(organizationId);
+  }
+
+  /**
+   * Removes the organization's link. Ever Platform is told first; when it cannot be reached the link stays (try again, or
+   * remove it in app.ever.co). A link of an installation that is no longer connected just ends here: Ever Platform ended
+   * it with the connection.
+   */
+  async unlink(organizationId: string, actorRef: string): Promise<EverConnectOrgLinkView> {
+    const [connection, row] = await Promise.all([this.connect.read(), this.links.findOne({ where: { organizationId } })]);
+    const registryInstanceId = connection ? connection.registryInstanceId : null;
+    if (!row || !LINKED_STATES.includes(row.state) || !row.tenantLinkId) {
+      throw refuse(HttpStatus.CONFLICT, 'not_linked', 'This organization is not linked to an Ever Platform organization');
+    }
+    let remote = 'skipped';
+    if (registryInstanceId && row.registryInstanceId === registryInstanceId) {
+      // A connection key that cannot be read any more (TR_SECRET changed) cannot tell Ever Platform: the link stays
+      const live = await this.connect.liveClient().catch((error: unknown) => {
+        if (error instanceof EverInstanceKeyError) {
+          throw refuse(
+            HttpStatus.CONFLICT,
+            'connection_unusable',
+            'The connection key of this installation cannot be read: its operator connects again',
+          );
+        }
+        throw error;
+      });
+      if (live) {
+        try {
+          await live.client.removeTenantLink(row.tenantLinkId);
+          remote = 'done';
+        } catch (error) {
+          const problem = problemOf(error);
+          if (problem && (problem.status === 404 || problem.status === 410)) {
+            // Gone there already: the same outcome
+            remote = 'gone';
+          } else if (problem && problem.status === 401 && problem.code === 'credential_revoked') {
+            // The connection ends (and every link with it)
+            await this.connect.handleCallError(error, 'org_unlink', live.connection.kid);
+            remote = 'revoked';
+          } else {
+            await this.connect.handleCallError(error, 'org_unlink', live.connection.kid);
+            throw problem && problem.status < 500
+              ? refuse(
+                  HttpStatus.CONFLICT,
+                  problem.code || 'unlink_refused',
+                  'Ever Platform did not remove the link: it stays. Remove it in app.ever.co',
+                )
+              : refuse(HttpStatus.BAD_GATEWAY, 'platform_unavailable', 'Ever Platform could not be reached: the link stays. Try again later');
+          }
+        }
+      }
+    }
+    // Only the link that was read: one made again meanwhile stays
+    await this.links.update({ organizationId, tenantLinkId: row.tenantLinkId }, unlinkedOrgLink(Date.now()));
+    await this.audit.record('org_link.remove', actorRef, `organization=${organizationId} link=${row.tenantLinkId} remote=${remote}`);
+    this.logger.log(`ever_connect.org_link outcome=unlinked remote=${remote}`);
+    return this.view(organizationId);
+  }
+
+  /**
+   * After a tenant link event of the feed: Ever Platform's states win. A link it no longer lists (removed in app.ever.co)
+   * ends here; a suspended or orphaned one is shown as such. Only the links of the connection `registryInstanceId`.
+   */
+  async sync(platformLinks: ReadonlyArray<PlatformTenantLink>, registryInstanceId: string | null): Promise<void> {
+    if (!registryInstanceId) return;
+    const rows = await this.links.find({ where: { registryInstanceId } });
+    const byId = new Map(platformLinks.map(link => [link.id, link]));
+    for (const row of rows) {
+      if (!LINKED_STATES.includes(row.state) || !row.tenantLinkId) continue;
+      const remote = byId.get(row.tenantLinkId);
+      const next = remote && LINKED_STATES.includes(remote.state) ? remote.state : 'unlinked';
+      if (next === row.state) continue;
+      const now = Date.now();
+      const { affected } = await this.links.update(
+        { organizationId: row.organizationId, tenantLinkId: row.tenantLinkId, state: row.state },
+        next === 'unlinked' ? unlinkedOrgLink(now) : { state: next, updatedAt: now },
+      );
+      if (affected) {
+        await this.audit.record('org_link.state', 'platform', `organization=${row.organizationId} link=${row.tenantLinkId} state=${next}`);
+      }
+    }
+  }
+
+  /** The client of a connection that is active (approved): only then does Ever Platform redeem link codes. */
+  private async liveClient(): Promise<{ connection: EverConnectConnection; client: EverConnectPlatformClient }> {
+    let live: { connection: EverConnectConnection; client: EverConnectPlatformClient } | null;
+    try {
+      live = await this.connect.liveClient();
+    } catch (error) {
+      if (error instanceof EverInstanceKeyError) {
+        throw refuse(
+          HttpStatus.CONFLICT,
+          'connection_unusable',
+          'The connection key of this installation cannot be read: its operator connects again',
+        );
+      }
+      throw error;
+    }
+    if (live && live.connection.status === 'pending_approval') {
+      throw refuse(
+        HttpStatus.CONFLICT,
+        'connection_pending_approval',
+        'This installation waits for approval in app.ever.co: link once it is approved',
+      );
+    }
+    if (!live || live.connection.status !== 'active' || !live.connection.registryInstanceId) {
+      throw refuse(HttpStatus.CONFLICT, 'not_connected', 'This installation is not connected to Ever Platform: its operator connects it first');
+    }
+    return { connection: live.connection, client: live.client };
+  }
+
+  /**
+   * Takes the organization's row for one redemption at a time, across API processes: from no link, from a redemption
+   * that was interrupted, or from a link of an earlier connection. Answers the claim token.
+   */
+  private async claim(organizationId: string, registryInstanceId: string): Promise<string> {
+    const now = Date.now();
+    const token = randomUUID();
+    await this.links
+      .createQueryBuilder()
+      .insert()
+      .into(EverConnectOrgLink)
+      .values({ organizationId, state: 'unlinked', updatedAt: now })
+      .orIgnore()
+      .execute();
+    const result = await this.links
+      .createQueryBuilder()
+      .update(EverConnectOrgLink)
+      .set({ state: 'linking', claimToken: token, updatedAt: now })
+      .where('organization_id = :organizationId', { organizationId })
+      .andWhere(
+        "(state = 'unlinked' OR (state = 'linking' AND updated_at < :stale) OR " +
+          "(state <> 'linking' AND (registry_instance_id IS NULL OR registry_instance_id <> :registryInstanceId)))",
+        { stale: now - ORG_LINK_CLAIM_STALE_MS, registryInstanceId },
+      )
+      .execute();
+    if (!result.affected) {
+      const row = await this.links.findOne({ where: { organizationId } });
+      throw row && row.state === 'linking'
+        ? refuse(HttpStatus.CONFLICT, 'link_in_progress', 'A link of this organization is being made; try again in a moment')
+        : refuse(
+            HttpStatus.CONFLICT,
+            'already_linked',
+            'This organization is already linked to an Ever Platform organization: remove that link first',
+          );
+    }
+    return token;
+  }
+
+  /** Gives the row back after a redemption that linked nothing (only while this redemption still holds it). */
+  private async release(organizationId: string, claimToken: string): Promise<void> {
+    await this.links.update({ organizationId, claimToken }, unlinkedOrgLink(Date.now()));
+  }
+
+  /**
+   * Ever Platform answered a link of another tenant than the organization: an Ever Platform whose catalog still links
+   * Ever Traduora only as a whole installation (`*`). Nothing is stored. A whole-installation link this redemption made
+   * (not the installation's own one) is removed again: an organization's admin never links the whole installation.
+   */
+  private async refuseWholeInstallation(
+    client: EverConnectPlatformClient,
+    answer: TenantLinkAnswer,
+    ownLinkId: string | null,
+    organizationId: string,
+    actorRef: string,
+  ): Promise<never> {
+    let removed = 'kept';
+    if (answer.id !== ownLinkId) {
+      removed = await client.removeTenantLink(answer.id).then(
+        () => 'removed',
+        error => {
+          const problem = problemOf(error);
+          return problem && (problem.status === 404 || problem.status === 410) ? 'removed' : 'remove_failed';
+        },
+      );
+    }
+    await this.audit.record('org_link.refused', actorRef, `organization=${organizationId} reason=whole_installation link=${removed}`);
+    this.logger.warn(`ever_connect.org_link outcome=refused reason=whole_installation link=${removed}`);
+    throw refuse(
+      HttpStatus.CONFLICT,
+      'org_links_unsupported',
+      'Ever Platform links this installation only as a whole, not one organization, so nothing was linked. Ask the operator of this installation',
+    );
+  }
+
+  /** How a failed call to Ever Platform is answered here (a revoked credential also ends the connection). */
+  private async refused(error: unknown, call: string, kid: string | null): Promise<EverPlatformException> {
+    if (error instanceof EverPlatformException) {
+      return error;
+    }
+    await this.connect.handleCallError(error, call, kid);
+    const problem = problemOf(error);
+    if (!problem || problem.status >= 500) {
+      return refuse(HttpStatus.BAD_GATEWAY, 'platform_unavailable', 'Ever Platform could not be reached; nothing was linked. Try again later');
+    }
+    switch (problem.status) {
+      case 401:
+        return refuse(
+          HttpStatus.CONFLICT,
+          'not_connected',
+          'Ever Platform no longer accepts the connection of this installation: its operator connects again',
+        );
+      case 403:
+        return problem.code === 'instance_pending_approval'
+          ? refuse(
+              HttpStatus.CONFLICT,
+              'connection_pending_approval',
+              'This installation waits for approval in app.ever.co: link once it is approved',
+            )
+          : refuse(HttpStatus.CONFLICT, 'not_connected', 'Ever Platform does not count this installation as connected: its operator connects again');
+      case 404:
+        return refuse(HttpStatus.CONFLICT, 'link_codes_unavailable', 'Ever Platform does not take link codes at the address this installation uses');
+      case 409:
+        return refuse(
+          HttpStatus.CONFLICT,
+          'linked_elsewhere',
+          'On Ever Platform this organization is already linked to another Ever organization: remove that link in app.ever.co first',
+        );
+      case 429:
+        return refuse(HttpStatus.TOO_MANY_REQUESTS, 'rate_limited', 'Too many wrong link codes from this installation: try again later');
+      default:
+        return problem.code === 'product_mismatch'
+          ? refuse(HttpStatus.UNPROCESSABLE_ENTITY, 'product_mismatch', 'This link code was made for another product than Ever Traduora')
+          : refuse(
+              HttpStatus.UNPROCESSABLE_ENTITY,
+              'code_invalid',
+              'Ever Platform did not accept this link code: it may be mistyped, used already or expired. Create a new one in app.ever.co',
+            );
+    }
+  }
+}
