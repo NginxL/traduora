@@ -139,6 +139,18 @@ describeOnSqlite('EverConnectOrgLinksService', () => {
   const auditActions = async () => (await dataSource.getRepository(EverConnectAudit).find({ order: { seq: 'ASC' } })).map(entry => entry.action);
   const linkCalls = () => platform.calls.filter(call => call.name === 'createTenantLink');
 
+  /** Runs `meanwhile` once Ever Platform answered the next redemption, before the link is stored here (once only). */
+  const whileRedeeming = async (connect: EverConnectService, meanwhile: (answer: TenantLinkAnswer) => Promise<unknown>) => {
+    const live = await connect.liveClient();
+    const create = live.client.createTenantLink.bind(live.client);
+    live.client.createTenantLink = async (input, idempotencyKey) => {
+      live.client.createTenantLink = create;
+      const answer = await create(input, idempotencyKey);
+      await meanwhile(answer);
+      return answer;
+    };
+  };
+
   beforeEach(async () => {
     dataSource = new DataSource({
       type: 'better-sqlite3',
@@ -373,18 +385,6 @@ describeOnSqlite('EverConnectOrgLinksService', () => {
       expect((await orgLinks.view(organization.id)).link).toBeNull();
       expect((await orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1')).link.state).toBe('active');
     });
-
-    /** Runs `meanwhile` once Ever Platform answered the next redemption, before the link is stored here (once only). */
-    const whileRedeeming = async (connect: EverConnectService, meanwhile: (answer: TenantLinkAnswer) => Promise<unknown>) => {
-      const live = await connect.liveClient();
-      const create = live.client.createTenantLink.bind(live.client);
-      live.client.createTenantLink = async (input, idempotencyKey) => {
-        live.client.createTenantLink = create;
-        const answer = await create(input, idempotencyKey);
-        await meanwhile(answer);
-        return answer;
-      };
-    };
 
     it('stores its link itself when the redemption that took over ended without one', async () => {
       const { orgLinks, connect } = await connected();
