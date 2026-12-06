@@ -191,12 +191,12 @@ connection key, which is stored encrypted with a key derived from `TR_SECRET`. S
 a provisioning answer, it is bound to the connection that made it by its Registry id, and a link of an earlier connection
 does not count.
 
-One organization has at most one link. Of two redemptions for the same organization at once (a redemption still
-unfinished after 2 minutes can be taken over), the one that loses stores nothing: `409 link_in_progress`, audit
-`org_link.refused` with `reason=claim_lost`. It leaves the link it made on Ever Platform to the other one while that one
-is still in progress (`link=left_to_other`: the same code gets the same link), and removes it otherwise; when that
-removal fails (`link=remove_failed`), remove the link in app.ever.co. A redemption admitted just as the installation is
-disconnected answers `409 not_connected` and keeps no link. **Disconnect** on the same panel tells Ever Platform first
+One organization has at most one link. A redemption still unfinished after 2 minutes can be taken over by another one.
+The link Ever Platform made for the first one is never removed here: Ever Platform keeps one link of the organization,
+and answers that link to a redemption with a code of the same Ever organization. Once the other redemption ended
+without a link, the first one stores it itself; while the other one is still in progress, it is left to it, and the
+first answers `409 link_in_progress` (audit `org_link.refused` with `reason=claim_lost link=left`). A redemption admitted
+just as the installation is disconnected answers `409 not_connected` and keeps no link. **Disconnect** on the same panel tells Ever Platform first
 (`DELETE /v1/instances/me/tenant-links/<link>`) and ends the link here only once Ever Platform removed it. When Ever
 Platform cannot be reached, or its answer is lost, the link stays here (`502 platform_unavailable`), although Ever
 Platform may have removed it meanwhile: the next tenant link event of the feed, or **Disconnect** again (a link Ever

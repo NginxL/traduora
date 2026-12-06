@@ -152,30 +152,8 @@ export class EverConnectOrgLinksService {
       await this.refuseWholeInstallation(client, answer, connection.linkId, organizationId, actorRef);
     }
 
-    const now = Date.now();
     const state = LINKED_STATES.includes(answer.state) ? answer.state : 'active';
-    let affected: number | undefined;
-    try {
-      ({ affected } = await this.links.update(
-        { organizationId, claimToken },
-        {
-          state,
-          claimToken: null,
-          tenantLinkId: answer.id,
-          everOrgId: answer.orgId.slice(0, 64),
-          everOrgHandle: answer.orgHandle ? answer.orgHandle.slice(0, 64) : null,
-          registryInstanceId: connection.registryInstanceId,
-          linkedBy: actorRef.slice(0, 64),
-          linkedAt: now,
-          updatedAt: now,
-        },
-      ));
-    } catch (error) {
-      if (!isUniqueViolation(error)) throw error;
-      // Another organization holds this tenant link here (a link of an earlier connection that was never cleared)
-      await this.release(organizationId, claimToken);
-      throw refuse(HttpStatus.CONFLICT, 'already_linked', 'This link is held by another organization of this installation');
-    }
+    let affected = await this.store(organizationId, claimToken, answer, state, connection, actorRef);
     if (!affected) {
       // The claim went meanwhile: a disconnect ended every link, or another redemption took over an interrupted one
       if (!sameConnection(await this.connect.read(), connection)) {
@@ -187,12 +165,21 @@ export class EverConnectOrgLinksService {
         // The redemption that took over stored this same link
         return this.view(organizationId);
       }
-      // A redemption still in progress may store this same link (the same code gets the same link): it is left to it. Once
-      // none is, the link is not stored here, so it is not kept on Ever Platform either: the two sides agree
-      const removed = current && current.state === 'linking' ? 'left_to_other' : await removeQuietly(client, answer.id);
-      await this.audit.record('org_link.refused', actorRef, `organization=${organizationId} reason=claim_lost link=${removed}`);
-      this.logger.warn(`ever_connect.org_link outcome=refused reason=claim_lost link=${removed}`);
-      throw refuse(HttpStatus.CONFLICT, 'link_in_progress', 'Another link of this organization was being made; reload the page');
+      // Ever Platform keeps one link of the organization, and answers that link to a redemption with a code of the same
+      // Ever organization: the link it made is never removed here (another redemption may be storing it). Once no other
+      // redemption is in progress, this one stores it itself; while one is, the link is left to it
+      const again = await this.claim(organizationId, connection).catch((error: unknown) => {
+        if (error instanceof EverPlatformException && (error.code === 'link_in_progress' || error.code === 'already_linked')) {
+          return null;
+        }
+        throw error;
+      });
+      affected = again ? await this.store(organizationId, again, answer, state, connection, actorRef) : 0;
+      if (!affected) {
+        await this.audit.record('org_link.refused', actorRef, `organization=${organizationId} reason=claim_lost link=left`);
+        this.logger.warn('ever_connect.org_link outcome=refused reason=claim_lost link=left');
+        throw refuse(HttpStatus.CONFLICT, 'link_in_progress', 'Another link of this organization was being made; reload the page');
+      }
     }
     if (!sameConnection(await this.connect.read(), connection)) {
       // A disconnect or a revocation ended the connection while the link was stored: the link ends with the others
@@ -279,8 +266,9 @@ export class EverConnectOrgLinksService {
     const byId = new Map(platformLinks.map(link => [link.id, link]));
     for (const row of rows) {
       if (!LINKED_STATES.includes(row.state) || !row.tenantLinkId) continue;
-      // A link made or changed after Ever Platform's list was read is not in it: the next tenant link event covers it
-      if (row.updatedAt > readAt) continue;
+      // A link made or changed after Ever Platform's list was asked for (or in the same millisecond) may not be in it: the
+      // next tenant link event covers it
+      if (row.updatedAt >= readAt) continue;
       const remote = byId.get(row.tenantLinkId);
       const next = remote && LINKED_STATES.includes(remote.state) ? remote.state : 'unlinked';
       if (next === row.state) continue;
@@ -372,6 +360,40 @@ export class EverConnectOrgLinksService {
           );
     }
     return token;
+  }
+
+  /** Stores the link Ever Platform answered, while this redemption still holds the row: how many rows it changed. */
+  private async store(
+    organizationId: string,
+    claimToken: string,
+    answer: TenantLinkAnswer,
+    state: string,
+    connection: EverConnectConnection,
+    actorRef: string,
+  ): Promise<number> {
+    const now = Date.now();
+    try {
+      const { affected } = await this.links.update(
+        { organizationId, claimToken },
+        {
+          state,
+          claimToken: null,
+          tenantLinkId: answer.id,
+          everOrgId: answer.orgId.slice(0, 64),
+          everOrgHandle: answer.orgHandle ? answer.orgHandle.slice(0, 64) : null,
+          registryInstanceId: connection.registryInstanceId,
+          linkedBy: actorRef.slice(0, 64),
+          linkedAt: now,
+          updatedAt: now,
+        },
+      );
+      return affected || 0;
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error;
+      // Another organization holds this tenant link here (a link of an earlier connection that was never cleared)
+      await this.release(organizationId, claimToken);
+      throw refuse(HttpStatus.CONFLICT, 'already_linked', 'This link is held by another organization of this installation');
+    }
   }
 
   /** Gives the row back after a redemption that linked nothing (only while this redemption still holds it). */

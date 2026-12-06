@@ -1,4 +1,19 @@
-import { Body, CanActivate, Controller, Delete, Get, Header, HttpCode, HttpStatus, Injectable, Param, Post, Req, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  CanActivate,
+  Controller,
+  Delete,
+  Get,
+  Header,
+  HttpCode,
+  HttpStatus,
+  Injectable,
+  NotFoundException,
+  Param,
+  Post,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { ApiOAuth2, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
@@ -17,8 +32,17 @@ export class EverConnectOrgLinksEnabledGuard implements CanActivate {
   }
 }
 
-/** For the access guard, which runs first: switched off, the route answers 404 even to a signed-out caller. */
-export const orgLinksEnabled = (moduleRef: ModuleRef) => moduleRef.get(EverConnectOrgLinksService, { strict: false }).ensureEnabled();
+/**
+ * For the access guard, which runs first: switched off, the route answers 404 even to a signed-out caller. Without the
+ * service (never, as the controller is declared with it) it answers 404 too, not an error.
+ */
+export const orgLinksEnabled = (moduleRef: ModuleRef) => {
+  const orgLinks = moduleRef.get(EverConnectOrgLinksService, { strict: false });
+  if (!orgLinks) {
+    throw new NotFoundException();
+  }
+  orgLinks.ensureEnabled();
+};
 
 /** Who acts, as the audit trail names them: the user id, never an e-mail. */
 const actor = (req: { user?: { id?: string } }) => (req.user && req.user.id ? `user:${req.user.id}` : 'unknown');

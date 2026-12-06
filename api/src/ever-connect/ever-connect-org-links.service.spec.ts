@@ -327,7 +327,7 @@ describeOnSqlite('EverConnectOrgLinksService', () => {
       };
     };
 
-    it('removes the link on Ever Platform when another redemption took the organization meanwhile and stored none', async () => {
+    it('stores its link itself when the redemption that took over ended without one', async () => {
       const { orgLinks, connect } = await connected();
       // The other redemption took the claim over and ended without a link
       await whileRedeeming(connect, () =>
@@ -335,12 +335,11 @@ describeOnSqlite('EverConnectOrgLinksService', () => {
           .getRepository(EverConnectOrgLink)
           .update({ organizationId: organization.id }, { state: 'unlinked', claimToken: null, updatedAt: Date.now() }),
       );
-      expect(await refusal(orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1'))).toEqual({ status: 409, code: 'link_in_progress' });
-      // Not stored here, so not kept there either
-      expect(platform.names()).toContain('removeTenantLink');
-      expect(platform.tenantLinks).toEqual({});
-      const entry = (await dataSource.getRepository(EverConnectAudit).find()).find(audit => audit.action === 'org_link.refused');
-      expect(entry.detail).toBe(`organization=${organization.id} reason=claim_lost link=removed`);
+      expect((await orgLinks.link(organization.id, 'EVL-TEST-0000-0001', 'user:u1')).link).toMatchObject({ state: 'active', everOrgId: ACME });
+      // The link Ever Platform made is the one stored here: nothing removed
+      expect(platform.names()).not.toContain('removeTenantLink');
+      expect(Object.keys(platform.tenantLinks)).toEqual([(await row()).tenantLinkId]);
+      expect(await auditActions()).toContain('org_link.create');
     });
 
     it('leaves the link to another redemption still in progress, which may store it', async () => {
@@ -356,8 +355,8 @@ describeOnSqlite('EverConnectOrgLinksService', () => {
       // Nothing removed while the other one may still store this link
       expect(platform.names()).not.toContain('removeTenantLink');
       const entry = (await dataSource.getRepository(EverConnectAudit).find()).find(audit => audit.action === 'org_link.refused');
-      expect(entry.detail).toBe(`organization=${organization.id} reason=claim_lost link=left_to_other`);
-      // The other one (the same code gets the same link) stores it: both sides have it
+      expect(entry.detail).toBe(`organization=${organization.id} reason=claim_lost link=left`);
+      // The other one (Ever Platform answers it the same link) stores it: both sides have it
       await dataSource
         .getRepository(EverConnectOrgLink)
         .update(
@@ -518,8 +517,11 @@ describeOnSqlite('EverConnectOrgLinksService', () => {
     // A list read before the link was made does not name it: that is not a removal
     await orgLinks.sync([], REGISTRY_ID, listedAt);
     expect((await orgLinks.view(organization.id)).link.state).toBe('active');
+    // Nor does one asked for in the same millisecond as the link was stored
+    await orgLinks.sync([], REGISTRY_ID, (await row()).updatedAt);
+    expect((await orgLinks.view(organization.id)).link.state).toBe('active');
     // A list read after it does
-    await orgLinks.sync([], REGISTRY_ID, Date.now());
+    await orgLinks.sync([], REGISTRY_ID, (await row()).updatedAt + 1);
     expect((await orgLinks.view(organization.id)).link).toBeNull();
   });
 
