@@ -6,7 +6,9 @@ sidebar_label: Changelog
 
 To download the source code for each release, check out [GitHub](https://github.com/ever-co/ever-traduora/releases). Alternatively docker images are available for each release on [Docker Hub](https://cloud.docker.com/u/everco/repository/docker/everco/ever-traduora).
 
-## next
+## 0.27.0
+
+Released 2026-12-12.
 
 - Password reset API: `POST /api/v1/auth/forgot-password` answers 200 with the same body whether or not an account has
   the email, and sends an email only when one does. Before, an unknown email was answered 404 "No user with such email
