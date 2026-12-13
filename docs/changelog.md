@@ -6,7 +6,57 @@ sidebar_label: Changelog
 
 To download the source code for each release, check out [GitHub](https://github.com/ever-co/ever-traduora/releases). Alternatively docker images are available for each release on [Docker Hub](https://cloud.docker.com/u/everco/repository/docker/everco/ever-traduora).
 
-## next
+## 0.27.0
+
+Released 2026-12-12.
+
+- Password reset API: `POST /api/v1/auth/forgot-password` answers 200 with the same body whether or not an account has
+  the email, and sends an email only when one does. Before, an unknown email was answered 404 "No user with such email
+  found", so anyone could check whether an email has an account here (VulDB submission 1121962). The token is now made
+  and hashed before the account is looked up, so an unknown email takes about as long to answer as a known one. The web
+  app's message after the request says a link is on its way if an account uses the email, instead of saying one was
+  sent. A client that took 404 to mean "no account" now gets 200 for it
+
+- Organizations (SaaS mode): removing a member also ends their pending invitation to the organization. Before, someone
+  who had joined through a project invite kept it, and accepting it after the removal made them a member again with
+  its role. An owner or admin who loses that role while a role change, a removal, an invitation or a revoke of theirs
+  waits is refused (404) instead of having it applied. A single-tenant install (`TR_SAAS_ENABLED` unset) has none of
+  these routes
+- Web app: a direct link to a project's import page opens. Before, the page never finished loading: its access check
+  waited for the project, which the page loads only after that check. In SaaS mode, the default organization's owner
+  can save a new name in its settings; before, its reserved address `default` kept Save disabled
+- Node 26.15.0 in the Docker images (on Alpine 3.25) and in CI, up from 26.12.1. The release tooling at the repository
+  root (semantic-release 26, commitizen 6) now needs Node 26.15.0 or later; the API still runs on the Node versions it
+  did before (for the web app, see the Angular 22 entry below)
+- Web app: Angular 22 (from 19), built with the esbuild application builder (`@angular/build`), with ng-bootstrap 21,
+  NGXS 22 and TypeScript 6. Building it needs Node ^22.22.3, ^24.15.0 or 26 and later (Angular 22's range). The unused
+  protractor e2e setup and codelyzer are gone. Together with lockfile refreshes in the API, the docs and the root, this
+  closes the open critical and high Dependabot alerts except tar (root release tooling, which still needs tar 7)
+- Sign-in API: `POST /api/v1/auth/token` with the password grant takes about as long for an email that has no account
+  as for a wrong password. Before, an unknown email was answered at once, while a known one waited for its password to
+  be checked, so the time of the 401 told whether an account has the email (as VulDB submission 1121962 reported for
+  forgot-password). An unknown email, and an account without a password (still 422), now check the password against a
+  hash of the same cost made at start-up. This evens out the bcrypt work, which takes most of a sign-in's time; a known
+  account still makes a few database writes that an unknown email does not, and an account at its attempt limit still
+  answers 429, which an unknown email never gets. The answers and the counting of sign-in attempts are unchanged
+- Ever Platform organization links on MySQL: two link requests for one organization at the same moment no longer
+  deadlock (one answered 503) when the organization's row was deleted but InnoDB had not purged it yet. The link
+  requests of one organization now take its row one at a time, under the organization's lock, and a request that waited
+  sees the row as the other one left it. Seen in the API's two-process lock tests, which delete the row between rounds.
+  The answers are unchanged on every database
+
+## 0.26.0
+
+Released 2026-12-07.
+
+- Ever Platform connection: an organization's owner or admin can connect the organization to an organization on
+  Ever Platform with a link code from app.ever.co (**Organization settings**, **Connect to Ever Platform**), see the link
+  and disconnect it. Off by default: `TR_EVER_CONNECT_ORG_LINKS_ENABLED=true` turns it on, with
+  `TR_EVER_CONNECT_ENABLED=true`. Only the code and the organization id are sent. It needs an Ever Platform that links
+  one Traduora organization at a time; an Ever Platform that links the whole installation instead gets
+  `409 org_links_unsupported` and no link is stored here (Traduora tries to remove a whole-installation link the code
+  made; when that fails, remove it in app.ever.co).
+  One database migration: a new, empty table `ever_connect_org_link`; no existing table changes
 
 - Export API: `GET /api/v1/projects/:projectId/exports` takes an optional `translatedOnly=true` and then leaves out
   the terms that have no translation, instead of exporting them with an empty value. An app that falls back to another
@@ -58,6 +108,12 @@ To download the source code for each release, check out [GitHub](https://github.
   deleted locale. A deadlock or a lock timeout now answers 503 with `Retry-After`, as on the other routes, and any other
   database error goes to the shared exception filter: 500, unless the filter maps it to another status (409 for a
   duplicate key, 404 for a malformed UUID on PostgreSQL)
+
+- A user's project count stays right when that user creates or deletes several projects at the same time. Before,
+  parallel creates could each pass the `TR_MAX_PROJECTS_PER_USER` check, so a user one project below the limit who sent
+  five at once could end with four projects over it; parallel deletes left the count too high, and a later create was
+  refused with 429 below the limit. A create now counts itself in the database only while the user is under the limit,
+  and a delete takes one off the count of the user who deletes, only for a project it really deleted
 
 ## 0.25.0
 
